@@ -35,7 +35,6 @@ FOUNDATION_EXPORT NSString *const TPKTwitchCredentialsDidUpdateNotification;
 // Nom de la notification postée quand une nouvelle ligne est ajoutée au buffer
 // TPKLogsController écoute cette notification pour se rafraîchir.
 extern NSString *const TPKLogsDidUpdateNotification;
-extern NSString *const TPKEmoteCatalogDidUpdateNotification;
 
 // ============================================================
 // Fonctions C partagées encore définies dans tpK-core-runtime-hooks.m
@@ -43,7 +42,7 @@ extern NSString *const TPKEmoteCatalogDidUpdateNotification;
 // Helper swizzle partagé par tout le tweak (échange les implémentations de
 // `original` et `swizzled` entre sourceClass et targetClass). Utilisé par
 // tpK-core-runtime-hooks.m ET par le module verrou d'orientation (voir
-// tpK-system-native-behavior-hooks.m) pour installer ses propres swizzles
+// tpK-system-home-features.m) pour installer ses propres swizzles
 // UIApplication/UIViewController à la demande, au premier lock.
 void tpk_swizzle(Class targetClass, Class sourceClass, SEL original, SEL swizzled);
 
@@ -55,8 +54,9 @@ typedef NS_ENUM(NSInteger, TPKLogCategory) {
     TPKLogCategoryChannelPoints,    // 🎁 Channel Points
     TPKLogCategoryTap,              // 👆 Tap Logger (diagnostic au tap)
     TPKLogCategoryChannelResolver,  // 🧭 Channel Resolver
+    TPKLogCategoryEmoteProxy,
 };
-#define TPK_LOG_CATEGORY_COUNT 5
+#define TPK_LOG_CATEGORY_COUNT 6
 
 
 // ============================================================
@@ -104,27 +104,13 @@ typedef NS_ENUM(NSInteger, TPKLogCategory) {
 @property (nonatomic, assign) BOOL logChannelPoints;         // 🎁 Channel Points
 @property (nonatomic, assign) BOOL logTap;                   // 👆 Tap Logger — OFF par défaut
 @property (nonatomic, assign) BOOL logChannelResolver;
+@property (nonatomic, assign) BOOL logEmoteProxy;
 
-// --- Données des emotes ---
-// Dictionnaire: @{ "KEKW": TPKEmote*, "Pog": TPKEmote*, ... }
-@property (nonatomic, strong) NSDictionary<NSString *, TPKEmote *> *globalEmotes;
-@property (nonatomic, strong) NSDictionary<NSString *, TPKEmote *> *channelEmotes;
 // Contexte fourni par un resolver explicite. Aucun hook IRC/GQL ne le détecte.
 @property (nonatomic, strong) NSString *currentChannelName;
 @property (nonatomic, strong) NSString *currentChannelTwitchID;
 
-// Pseudo Twitch (display-name) du viewer connecté dans l'app — alimenté par
-// -handleIRCUserState: depuis les tags IRC USERSTATE/
-// GLOBALUSERSTATE (envoyés par Twitch à la connexion et à chaque JOIN/
-// message, tag display-name toujours présent). nil tant qu'aucun de ces
-// deux messages IRC n'a encore été observé. Sert à détecter les mentions du
-// viewer lui-même dans le chat (voir TPKChatMessage.mentionsCurrentViewer).
-@property (nonatomic, copy) NSString *currentViewerDisplayName;
 
-// File de dispatch protégeant globalEmotes/channelEmotes (concurrent).
-// Utiliser dispatch_sync(mgr.emoteQueue, ^{ ... }) pour lire,
-// dispatch_barrier_async(mgr.emoteQueue, ^{ ... }) pour écrire.
-@property (nonatomic, strong, readonly) dispatch_queue_t emoteQueue;
 
 
 // --- Initialisation ---
@@ -136,7 +122,6 @@ typedef NS_ENUM(NSInteger, TPKLogCategory) {
 - (void)reloadPreferencesFromDefaults;
 
 // --- Chargement des emotes ---
-- (void)loadGlobalEmotes;
 // Appelé uniquement avec un ID déjà résolu par un module dédié.
 - (void)loadEmotesForChannelTwitchID:(NSString *)twitchUserID;
 
@@ -166,8 +151,6 @@ typedef NS_ENUM(NSInteger, TPKLogCategory) {
 - (void)replaceFavoriteEmoteIDs:(NSArray<NSString *> *)emoteIDs;
 
 // --- Accès aux emotes ---
-// Retourne l'emote 7TV correspondant au nom, ou nil si pas trouvée
-- (TPKEmote *)emoteForName:(NSString *)name;
 
 // URL CDN pour une emote à la résolution 1x/2x/3x/4x choisie dans les
 // réglages communs des providers (2x par défaut).
@@ -189,7 +172,6 @@ typedef NS_ENUM(NSInteger, TPKLogCategory) {
 // Appelé par le contrôleur du picker quand le stream se ferme
 // (ChatInputView.window → nil).
 // Nettoie le picker sans toucher au responder chain (UIKit crashe sans fenêtre).
-- (void)cleanupPickerForStreamClose;
 - (void)cleanupPickerForStreamCloseIfOwnedByChatInputView:(UIView *)chatInputView;
 
 // --- Logs ---
@@ -218,6 +200,4 @@ typedef NS_ENUM(NSInteger, TPKLogCategory) {
 
 
 @interface TPKManager (IRCSessionState)
-- (void)handleIncomingChatWebSocketText:(NSString *)text;
-- (void)handleIncomingChatWebSocketText:(NSString *)text sourceObject:(id)sourceObject;
 @end

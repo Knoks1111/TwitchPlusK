@@ -3,7 +3,7 @@
 # ============================================================
 
 ARCHS = arm64
-TWITCHPLUSK_VERSION = 2.0.4
+TWITCHPLUSK_VERSION = 2.0.5
 TARGET = iphone:clang:16.5:14.0
 
 include $(THEOS)/makefiles/common.mk
@@ -55,10 +55,10 @@ TwitchPlusK_FILES = \
     Sources/Picker/tpK-picker-resolved-emote.m \
     Sources/Localization/tpK-localization-manager.m \
     Sources/System/tpK-system-home-features.m \
-    Sources/System/tpK-system-native-behavior-hooks.m \
+    Sources/System/tpK-system-chat-highlights.m \
     Sources/System/tpK-system-player-gestures.m \
-    Sources/System/tpK-system-player-reload.m \
-    Sources/System/tpK-system-tab-visibility.m \
+    Sources/System/tpK-system-player-controls.m \
+    Sources/System/tpK-system-tab-and-launch.m \
     Sources/System/tpK-system-autoclaim.m \
     Sources/System/tpK-system-update-checker.m \
     Sources/UI/tpK-info-tooltip.m \

@@ -32,9 +32,7 @@ static NSArray *VODOperations(NSURLRequest *request) {
     for (id operation in operations) {
         if (![operation isKindOfClass:NSDictionary.class]) return nil;
         NSString *name = operation[@"operationName"];
-        if ([name isEqual:@"VideoByIdentifier"] ||
-            (TPKChatAppearanceConfig.sharedConfig.nativeEmotesEnabled &&
-             ([name isEqual:@"VideoCommentsByContentOffset"] || [name isEqual:@"VideoCommentsByCursor"]))) found = YES;
+        if ([name isEqual:@"VideoCommentsByContentOffset"] || [name isEqual:@"VideoCommentsByCursor"]) found = YES;
     }
     return found ? operations : nil;
 }
@@ -92,25 +90,13 @@ static NSArray *VODFragments(NSArray *fragments, NSString *(^resolve)(NSString *
 }
 
 static NSData *VODTransform(NSData *data, NSURLRequest *request, TPKChannelContext *context) {
+    if (!TPKChatAppearanceConfig.sharedConfig.nativeEmotesEnabled) return data;
     NSArray *operations = VODOperations(request);
     if (!operations || !data.length || data.length > TPKVODLimit) return data;
     VODLog(@"response bytes", data.length);
     id json = [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers error:nil];
     NSArray *responses = [json isKindOfClass:NSArray.class] ? json : json ? @[json] : @[];
     if (responses.count != operations.count) { VODWarning(@"invalid response batch", responses.count); return data; }
-    BOOL commentsRequested = NO;
-    for (NSUInteger index = 0; index < responses.count; ++index) {
-        NSDictionary *operation = operations[index];
-        id response = responses[index];
-        if ([operation[@"operationName"] isEqual:@"VideoByIdentifier"] && [response isKindOfClass:NSDictionary.class]) {
-            id root = response[@"data"];
-            id variables = operation[@"variables"];
-            if ([root isKindOfClass:NSDictionary.class] && [variables isKindOfClass:NSDictionary.class])
-                TPKChannelResolverNoteVideoMetadata(root[@"video"], variables[@"id"]);
-        } else if ([operation[@"operationName"] isEqual:@"VideoCommentsByContentOffset"] ||
-                   [operation[@"operationName"] isEqual:@"VideoCommentsByCursor"]) commentsRequested = YES;
-    }
-    if (!commentsRequested || !TPKChatAppearanceConfig.sharedConfig.nativeEmotesEnabled) return data;
     if (context && !TPKChannelContextIsCurrent(context)) { VODLog(@"stale context", 1); return data; }
     TPKEmoteCatalog *catalog = TPKEmoteCatalog.sharedCatalog;
     NSMutableDictionary *resolved = [NSMutableDictionary dictionary];
@@ -174,7 +160,7 @@ NSData *TPKVODEmotesTransform(NSData *data, NSURLRequest *request) {
 void TPKVODEmotesTrack(NSURLSessionTask *task, NSURLRequest *request) {
     if (!task || !VODOperations(request)) return;
     VODLog(@"request tracked", 1);
-    dispatch_async(dispatch_get_main_queue(), ^{ TPKChannelResolverRefresh(); });
+    dispatch_async(dispatch_get_main_queue(), ^{ TPKChannelResolverRefreshReplay(); });
     objc_setAssociatedObject(task, &requestKey, request.copy, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(task, &contextKey, TPKCurrentChannelContext() ?: (id)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
@@ -200,6 +186,10 @@ BOOL TPKVODEmotesReceive(NSURLSessionDataTask *task, NSData *data, void (^flush)
     }
     if (!buffer) {
         if (!objc_getAssociatedObject(task, &requestKey)) TPKVODEmotesTrack(task, request);
+        if (!TPKChatAppearanceConfig.sharedConfig.nativeEmotesEnabled) {
+            objc_setAssociatedObject(task, &bypassKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return NO;
+        }
         buffer = [NSMutableData data];
         objc_setAssociatedObject(task, &bufferKey, buffer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -216,7 +206,8 @@ BOOL TPKVODEmotesReceive(NSURLSessionDataTask *task, NSData *data, void (^flush)
 NSData *TPKVODEmotesComplete(NSURLSessionTask *task, NSError *error) {
     NSData *data = objc_getAssociatedObject(task, &bufferKey);
     objc_setAssociatedObject(task, &bypassKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (data) dispatch_async(dispatch_get_main_queue(), ^{ TPKChannelResolverRefresh(); });
+    if (objc_getAssociatedObject(task, &requestKey))
+        dispatch_async(dispatch_get_main_queue(), ^{ TPKChannelResolverRefreshReplay(); });
     if (data && error) VODWarning(@"completion error", error.code);
     else if (data) VODLog(@"completed bytes", data.length);
     NSURLRequest *request = objc_getAssociatedObject(task, &requestKey) ?: task.originalRequest ?: task.currentRequest;

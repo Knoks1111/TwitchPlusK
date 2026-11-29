@@ -39,7 +39,6 @@
 // Constante de notification
 // ============================================================
 NSString *const TPKLogsDidUpdateNotification = @"TPKLogsDidUpdateNotification";
-NSString *const TPKEmoteCatalogDidUpdateNotification = @"TPKEmoteCatalogDidUpdateNotification";
 NSString *const TPKFavoritesDidChangeNotification = @"TPKFavoritesDidChangeNotification";
 NSString *const TPKTwitchCredentialsDidUpdateNotification = @"TPKTwitchCredentialsDidUpdateNotification";
 
@@ -49,29 +48,10 @@ NSString *const TPKTwitchCredentialsDidUpdateNotification = @"TPKTwitchCredentia
 @implementation TPKEmote
 @end
 
-// Keep the old public TPKEmote shape available to callers that have not
-// moved to TPKEmoteDescriptor yet.  The catalogue remains the only source
-// of network/cache data; this is just a cheap compatibility projection.
-static TPKEmote *TPKLegacyEmoteFromDescriptor(TPKEmoteDescriptor *descriptor) {
-    if (!descriptor || !descriptor.emoteID.length || !descriptor.name.length) return nil;
-    TPKEmote *emote = [[TPKEmote alloc] init];
-    emote.emoteID = descriptor.emoteID;
-    emote.emoteName = descriptor.name;
-    emote.isAnimated = descriptor.animated;
-    emote.zeroWidth = descriptor.zeroWidth;
-    emote.width = MAX(0, (NSInteger)descriptor.nativeSize.width);
-    emote.height = MAX(0, (NSInteger)descriptor.nativeSize.height);
-    return emote;
-}
-
-
 // ============================================================
 // TPKManager (privé)
 // ============================================================
 @interface TPKManager ()
-
-// File de dispatch pour la thread-safety des données d'emotes
-@property (nonatomic, strong, readwrite) dispatch_queue_t emoteQueue;
 
 // Bouton flottant des paramètres
 @property (nonatomic, weak)   UIButton *settingsButton;
@@ -80,10 +60,7 @@ static TPKEmote *TPKLegacyEmoteFromDescriptor(TPKEmoteDescriptor *descriptor) {
 // Fenêtre dédiée au menu settings (créée au tap, détruite à la fermeture)
 @property (nonatomic, strong) UIWindow *menuWindow;
 
-// Picker d'emotes 7TV — composant séparé (voir tpK-picker-controller.m),
-// instancié paresseusement. Le manager ne garde que la façade publique
-// (toggleEmotePickerForChatInputView:/cleanupPickerForStreamClose) + la
-// donnée persistée (favoriteEmoteIDs ci-dessous) : tout le reste de l'UI du
+// Picker créé à la demande.
 @property (nonatomic, strong) TPKEmotePickerController *pickerController;
 
 // Favoris : IDs 7TV des emotes mise en favoris (persisté dans NSUserDefaults)
@@ -106,8 +83,6 @@ static TPKEmote *TPKLegacyEmoteFromDescriptor(TPKEmoteDescriptor *descriptor) {
 
 
 - (void)tpk_notifyFavoritesChanged;
-- (void)tpk_catalogDidUpdate:(NSNotification *)notification;
-- (void)tpk_syncLegacyEmoteViews;
 
 @end
 
@@ -293,15 +268,6 @@ static const CGFloat kTPKMenuHeight = 520.0;
         _logTap            = NO;    // OFF par défaut (verbeux)
         _logChannelResolver = NO;
 
-        _globalEmotes      = @{};
-        _channelEmotes     = @{};
-
-        _emoteQueue  = dispatch_queue_create("tv.s7tv.emote-queue",  DISPATCH_QUEUE_CONCURRENT);
-
-        // Cache image RAM : 40 MB max — environ 1000 emotes statiques 40×40pt décompressées.
-        // NSCache évicte automatiquement sous pression mémoire → jamais de crash OOM.
-
-
         _logBuffer = [NSMutableArray arrayWithCapacity:256];
         _logLock   = [[NSLock alloc] init];
 
@@ -311,11 +277,6 @@ static const CGFloat kTPKMenuHeight = 520.0;
         // paresseusement — voir -pickerController.
 
         [self loadPreferences];
-        [[NSNotificationCenter defaultCenter]
-            addObserver:self
-               selector:@selector(tpk_catalogDidUpdate:)
-                   name:TPKProviderCatalogDidUpdateNotification
-                 object:nil];
     }
     return self;
 }
@@ -327,57 +288,7 @@ static const CGFloat kTPKMenuHeight = 520.0;
 
 - (void)setup {
     [[TPKEmoteCatalog sharedCatalog] loadGlobalProviders];
-    [self tpk_syncLegacyEmoteViews];
 }
-
-- (void)tpk_catalogDidUpdate:(NSNotification *)notification {
-    (void)notification;
-    [self tpk_syncLegacyEmoteViews];
-}
-
-- (void)tpk_syncLegacyEmoteViews {
-    // Build the compatibility dictionaries from the provider-aware snapshot.
-    // This projection is deliberately read-only from the manager's point of
-    // view: all network, cache and collision resolution work stays in the
-    // common catalogue.
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        TPKEmoteCatalog *catalog = [TPKEmoteCatalog sharedCatalog];
-        NSArray<TPKEmoteDescriptor *> *descriptors =
-            [catalog allEmotesForProvider:TPKEmoteProviderIDTPK];
-        NSMutableDictionary<NSString *, TPKEmote *> *channel =
-            [NSMutableDictionary dictionary];
-        NSMutableDictionary<NSString *, TPKEmote *> *global =
-            [NSMutableDictionary dictionary];
-
-        for (TPKEmoteDescriptor *descriptor in descriptors) {
-            if (descriptor.sectionKind != TPKEmoteSectionKindChannel ||
-                !descriptor.name.length) continue;
-            TPKEmote *emote = TPKLegacyEmoteFromDescriptor(descriptor);
-            if (emote) channel[descriptor.name] = emote;
-        }
-        for (TPKEmoteDescriptor *descriptor in descriptors) {
-            if (descriptor.sectionKind == TPKEmoteSectionKindChannel ||
-                !descriptor.name.length || channel[descriptor.name]) continue;
-            TPKEmote *emote = TPKLegacyEmoteFromDescriptor(descriptor);
-            if (emote) global[descriptor.name] = emote;
-        }
-
-        dispatch_barrier_async(self.emoteQueue, ^{
-            self.channelEmotes = channel.copy;
-            self.globalEmotes = global.copy;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (self->_pickerController)
-                    [self->_pickerController invalidateSortCache];
-                // Preserve the notification used by older chat integrations;
-                // the common catalogue notification remains the canonical one.
-                [[NSNotificationCenter defaultCenter]
-                    postNotificationName:TPKEmoteCatalogDidUpdateNotification
-                                  object:self];
-            });
-        });
-    });
-}
-
 
 // ============================================================
 // MARK: - Préférences utilisateur (NSUserDefaults — petit, OK ici)
@@ -398,6 +309,7 @@ static const CGFloat kTPKMenuHeight = 520.0;
     if ([prefs objectForKey:@"tpk_log_channel_points"] != nil) _logChannelPoints     = [prefs boolForKey:@"tpk_log_channel_points"];
     if ([prefs objectForKey:@"tpk_log_tap"]           != nil) _logTap               = [prefs boolForKey:@"tpk_log_tap"];
     if ([prefs objectForKey:@"tpk_log_channel_resolver"] != nil) _logChannelResolver = [prefs boolForKey:@"tpk_log_channel_resolver"];
+    _logEmoteProxy = [prefs boolForKey:@"tpk_log_emote_proxy"];
 
     // Supprimer les anciennes préférences de logs.
     for (NSString *key in @[
@@ -444,6 +356,7 @@ static const CGFloat kTPKMenuHeight = 520.0;
     [prefs setBool:self.logChannelPoints     forKey:@"tpk_log_channel_points"];
     [prefs setBool:self.logTap               forKey:@"tpk_log_tap"];
     [prefs setBool:self.logChannelResolver   forKey:@"tpk_log_channel_resolver"];
+    [prefs setBool:self.logEmoteProxy forKey:@"tpk_log_emote_proxy"];
     [prefs synchronize];
 }
 
@@ -513,7 +426,7 @@ static const CGFloat kTPKMenuHeight = 520.0;
     if (_currentChannelName.length) return _currentChannelName;
 
     TPKChannelContext *context = TPKCurrentChannelContext();
-    return context.channelName.length ? context.channelName : context.displayName;
+    return context.channelName;
 }
 - (void)setCurrentChannelTwitchID:(NSString *)channelID {
     _currentChannelTwitchID = [channelID copy];
@@ -547,19 +460,7 @@ static const CGFloat kTPKMenuHeight = 520.0;
 - (void)setLogChannelPoints:(BOOL)v   { _logChannelPoints = v;   [self savePreferences]; }
 - (void)setLogTap:(BOOL)v             { _logTap = v;             [self savePreferences]; }
 - (void)setLogChannelResolver:(BOOL)v { _logChannelResolver = v; [self savePreferences]; }
-
-
-// ============================================================
-// MARK: - Chargement des emotes globales
-// ============================================================
-
-- (void)loadGlobalEmotes {
-    [[TPKEmoteCatalog sharedCatalog]
-        loadProvider:TPKEmoteProviderIDTPK
-             global:YES
-           channel:nil
-         completion:nil];
-}
+- (void)setLogEmoteProxy:(BOOL)v { _logEmoteProxy = v; [self savePreferences]; }
 
 
 // ============================================================
@@ -706,23 +607,6 @@ static NSString *TPKNormalizedTwitchBearerToken(NSString *value) {
 // MARK: - Accès aux emotes
 // ============================================================
 
-- (TPKEmote *)emoteForName:(NSString *)name {
-    TPKEmoteDescriptor *descriptor =
-        [[TPKEmoteCatalog sharedCatalog]
-            resolveEmoteNamed:name
-                       provider:TPKEmoteProviderIDTPK];
-    TPKEmote *catalogEmote = TPKLegacyEmoteFromDescriptor(descriptor);
-    if (catalogEmote) return catalogEmote;
-
-    // Keep a last-resort snapshot for callers racing the first catalogue
-    // publication. It is never populated by a network request.
-    __block TPKEmote *emote = nil;
-    dispatch_sync(self.emoteQueue, ^{
-        emote = self.channelEmotes[name] ?: self.globalEmotes[name];
-    });
-    return emote;
-}
-
 - (NSURL *)cdnURLForEmote:(TPKEmote *)emote {
     if (!emote) return nil;
     // Keep the compatibility CDN helper on the provider-agnostic setting.
@@ -752,10 +636,6 @@ static NSString *TPKNormalizedTwitchBearerToken(NSString *value) {
 
 - (void)toggleEmotePickerForChatInputView:(UIView *)chatInputView {
     [self.pickerController toggleEmotePickerForChatInputView:chatInputView];
-}
-
-- (void)cleanupPickerForStreamClose {
-    [self.pickerController cleanupPickerForStreamClose];
 }
 
 - (void)cleanupPickerForStreamCloseIfOwnedByChatInputView:(UIView *)chatInputView {
@@ -946,21 +826,6 @@ static NSString *TPKNormalizedTwitchBearerToken(NSString *value) {
     [gesture setTranslation:CGPointZero inView:parent];
 }
 
-- (UIViewController *)topViewController {
-    UIWindow *window = nil;
-    if (@available(iOS 15.0, *)) {
-        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-            if ([scene isKindOfClass:[UIWindowScene class]])
-                for (UIWindow *w in ((UIWindowScene *)scene).windows)
-                    if (w.isKeyWindow) { window = w; break; }
-        }
-    }
-    if (!window) window = [UIApplication sharedApplication].windows.firstObject;
-    UIViewController *vc = window.rootViewController;
-    while (vc.presentedViewController) vc = vc.presentedViewController;
-    return vc;
-}
-
 
 // ============================================================
 // MARK: - Classification automatique des logs par catégorie
@@ -968,6 +833,10 @@ static NSString *TPKNormalizedTwitchBearerToken(NSString *value) {
 // Seuls les marqueurs explicites sont reconnus.
 static BOOL tpk_categoryForMessage(NSString *msg, TPKLogCategory *outCategory) {
     if (!msg.length || !outCategory) return NO;
+    if ([msg hasPrefix:@"[EmoteProxy]"]) {
+        *outCategory = TPKLogCategoryEmoteProxy;
+        return YES;
+    }
     if ([msg hasPrefix:@"[ChannelResolver]"]) {
         *outCategory = TPKLogCategoryChannelResolver;
         return YES;
@@ -1006,6 +875,7 @@ static BOOL tpk_categoryForMessage(NSString *msg, TPKLogCategory *outCategory) {
         case TPKLogCategoryChannelPoints: return self.logChannelPoints;
         case TPKLogCategoryTap:           return self.logTap;
         case TPKLogCategoryChannelResolver: return self.logChannelResolver;
+        case TPKLogCategoryEmoteProxy: return self.logEmoteProxy;
     }
     return NO;
 }
@@ -1015,13 +885,11 @@ static BOOL tpk_categoryForMessage(NSString *msg, TPKLogCategory *outCategory) {
 // ============================================================
 
 - (void)log:(NSString *)format, ... {
+    if (!self.logsEnabled) return;
     va_list args;
     va_start(args, format);
     NSString *msg = [[NSString alloc] initWithFormat:format arguments:args];
     va_end(args);
-
-    // Interrupteur global.
-    if (!self.logsEnabled) return;
 
     // Ignorer les lignes désactivées ou non reconnues.
     TPKLogCategory cat;
@@ -1032,24 +900,6 @@ static BOOL tpk_categoryForMessage(NSString *msg, TPKLogCategory *outCategory) {
     fmt.dateFormat = @"HH:mm:ss.SSS";
     NSString *line = [NSString stringWithFormat:@"[%@] %@",
                       [fmt stringFromDate:[NSDate date]], msg];
-
-    // ── Écriture persistante sur disque ──────────────────────────────────
-    {
-        NSString *lineWithNL = [line stringByAppendingString:@"\n"];
-        NSData *data = [lineWithNL dataUsingEncoding:NSUTF8StringEncoding];
-        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_BACKGROUND, 0), ^{
-            NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
-            NSString *path = [docs.firstObject stringByAppendingPathComponent:@"tpk_logs.txt"];
-            NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
-            if (fh) {
-                [fh seekToEndOfFile];
-                [fh writeData:data];
-                [fh closeFile];
-            } else {
-                [data writeToFile:path atomically:NO];
-            }
-        });
-    }
 
     // Toujours écrire dans le buffer in-app (visible dans l'écran Logs 7TV)
     [self.logLock lock];
@@ -1115,17 +965,7 @@ static BOOL tpk_categoryForMessage(NSString *msg, TPKLogCategory *outCategory) {
         dispatch_group_leave(clearing);
     }];
 
-    // 1) Dictionnaires d'emotes en mémoire — écriture protégée par
-    // dispatch_barrier_async sur emoteQueue (même convention que le reste
-    // du fichier, voir header de emoteQueue).
-    dispatch_group_enter(clearing);
-    dispatch_barrier_async(self.emoteQueue, ^{
-        self.globalEmotes  = @{};
-        self.channelEmotes = @{};
-        dispatch_group_leave(clearing);
-    });
-
-    // 2) Les providers BTTV/FFZ/7TV gardent leurs propres snapshots JSON.
+    // Les providers BTTV/FFZ/7TV gardent leurs propres snapshots JSON.
     // Le catalogue annule les requêtes en vol et supprime aussi les anciens
     // fichiers s7tv/ migrés, puis publie une nouvelle génération.
     dispatch_group_enter(clearing);
@@ -1134,7 +974,7 @@ static BOOL tpk_categoryForMessage(NSString *msg, TPKLogCategory *outCategory) {
             dispatch_group_leave(clearing);
         }];
 
-    // 3) Ne relire les catalogues qu'une fois les fichiers réellement
+    // Ne relire les catalogues qu'une fois les fichiers réellement
     // supprimés. L'ancienne version lançait le reload immédiatement et
     // pouvait donc relire le JSON juste avant sa suppression.
     dispatch_group_notify(clearing, dispatch_get_main_queue(), ^{
@@ -1142,48 +982,10 @@ static BOOL tpk_categoryForMessage(NSString *msg, TPKLogCategory *outCategory) {
             [self->_pickerController invalidateSortCache];
             [self->_pickerController favoritesDidChange];
         }
-        [[NSNotificationCenter defaultCenter]
-            postNotificationName:TPKEmoteCatalogDidUpdateNotification object:self];
-
         [[TPKEmoteCatalog sharedCatalog] loadGlobalProviders];
         if (channelID.length) [self loadEmotesForChannelTwitchID:channelID];
         if (completion) completion(clearedEmoteCount);
     });
 }
 
-@end
-
-
-// ============================================================
-// MARK: - Channel context from native IRC
-static NSString *tpk_roomID(NSString *line) {
-    if (![line hasPrefix:@"@"]) return nil;
-    NSRange end = [line rangeOfString:@" "];
-    if (end.location == NSNotFound) return nil;
-    NSString *tags = [line substringWithRange:NSMakeRange(1, end.location - 1)];
-    for (NSString *tag in [tags componentsSeparatedByString:@";"])
-        if ([tag hasPrefix:@"room-id="]) return [tag substringFromIndex:8];
-    return nil;
-}
-@implementation TPKManager (IRCSessionState)
-- (void)handleIncomingChatWebSocketText:(NSString *)text {
-    [self handleIncomingChatWebSocketText:text sourceObject:nil];
-}
-- (void)handleIncomingChatWebSocketText:(NSString *)text sourceObject:(id)sourceObject {
-    for (NSString *line in [text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
-        NSString *commandLine = line;
-        if ([commandLine hasPrefix:@"@"]) {
-            NSRange end = [commandLine rangeOfString:@" "];
-            commandLine = end.location == NSNotFound ? @"" : [commandLine substringFromIndex:end.location + 1];
-        }
-        if ([commandLine hasPrefix:@":"]) {
-            NSRange end = [commandLine rangeOfString:@" "];
-            commandLine = end.location == NSNotFound ? @"" : [commandLine substringFromIndex:end.location + 1];
-        }
-        if (![commandLine hasPrefix:@"ROOMSTATE #"]) continue;
-        NSString *tail = [commandLine substringFromIndex:11];
-        NSString *channel = [[tail componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] firstObject];
-        if (channel.length) TPKChannelResolverNoteChatRoom(channel, tpk_roomID(line), sourceObject);
-    }
-}
 @end

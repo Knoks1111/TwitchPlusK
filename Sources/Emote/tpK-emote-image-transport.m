@@ -157,6 +157,7 @@ static NSString *cacheEpoch;
 static id (*originalSession)(id, SEL, NSURLSessionConfiguration *);
 static id (*originalSessionDelegate)(id, SEL, NSURLSessionConfiguration *, id, NSOperationQueue *);
 static NSString *const internalKey = @"TPKEmoteImageTransportInternal";
+static NSString *const chatImageKey = @"TPKNativeChatEmoteImage";
 static const NSUInteger maxImageBytes = 8 * 1024 * 1024;
 
 static double ImageTick(void) {
@@ -164,6 +165,19 @@ static double ImageTick(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{ mach_timebase_info(&scale); });
     return (double)mach_continuous_time() * scale.numer / scale.denom / 1e9;
+}
+
+void TPKMarkChatEmoteImageRequest(NSMutableURLRequest *request) {
+    [NSURLProtocol setProperty:@YES forKey:chatImageKey inRequest:request];
+    TPKManager *manager = TPKManager.sharedManager;
+    if (!manager.logsEnabled || !manager.logEmoteProxy || !transportQueue) return;
+    dispatch_async(transportQueue, ^{
+        static double lastLog;
+        double now = ImageTick();
+        if (lastLog && now - lastLog < 15) return;
+        lastLog = now;
+        [manager log:@"[EmoteProxy] 🌐 Native chat: image request prepared, network route pending"];
+    });
 }
 static NSString *ImageCacheEpoch(void) {
     struct timeval boot = {0};
@@ -462,9 +476,48 @@ static NSCachedURLResponse *FastCached(TPKImageFlight *flight, NSString *epoch, 
     if (wall < 0 || tick < 0 || ImageFreshSeconds([receipt[@"remaining"] doubleValue], 0, 0, 0, MAX(wall,tick)) <= 0) return nil;
     return cached;
 }
+static void LogChatImageRoute(TPKImageFlight *flight, NSError *error) {
+    TPKManager *manager = TPKManager.sharedManager;
+    if (!manager.logsEnabled || !manager.logEmoteProxy) return;
+    BOOL fromChat = NO;
+    for (TPKEmoteImageProtocol *consumer in flight.consumers) {
+        if ([NSURLProtocol propertyForKey:chatImageKey inRequest:consumer.request]) {
+            fromChat = YES;
+            break;
+        }
+    }
+    if (!fromChat) return;
+
+    NSURLSessionTaskTransactionMetrics *transaction = flight.metrics.transactionMetrics.lastObject;
+    NSHTTPURLResponse *networkResponse = [transaction.response isKindOfClass:NSHTTPURLResponse.class]
+        ? (NSHTTPURLResponse *)transaction.response : nil;
+    enum { ProxyNetwork, DirectNetwork, Cache, Unconfirmed, Failed, RouteCount } route = Unconfirmed;
+    if (error) route = Failed;
+    else if (!flight.startedAt || transaction.resourceFetchType == NSURLSessionTaskMetricsResourceFetchTypeLocalCache)
+        route = Cache;
+    else if (transaction.resourceFetchType == NSURLSessionTaskMetricsResourceFetchTypeNetworkLoad &&
+             networkResponse.statusCode == 200 && transaction.countOfResponseBodyBytesReceived > 0 &&
+             [transaction.request.URL isEqual:flight.request.URL] &&
+             [networkResponse.URL isEqual:flight.request.URL])
+        route = flight.proxy ? ProxyNetwork : DirectNetwork;
+
+    static double lastLog[4][RouteCount][2];
+    double now = ImageTick();
+    double *last = &lastLog[flight.provider][route][flight.proxy];
+    if (*last && now - *last < 15) return;
+    *last = now;
+    NSString *provider = (@[@"7TV", @"BTTV", @"FFZ", @"other"])[flight.provider];
+    NSString *result = (@[@"proxy-network", @"direct-network", @"cache", @"unconfirmed", @"failed"])[route];
+    NSInteger status = [flight.response isKindOfClass:NSHTTPURLResponse.class]
+        ? ((NSHTTPURLResponse *)flight.response).statusCode : 0;
+    [manager log:@"[EmoteProxy] 🌐 Native chat %@: %@ route=%@ HTTP=%ld error=%ld",
+        provider, result, flight.proxy ? @"proxy" : @"direct", (long)status, (long)error.code];
+}
+
 static void Finish(TPKImageFlight *flight, NSError *error) {
     if (flights[flight.key] != flight) return;
     if (!error && (!flight.data.length || !ImageResponse(flight.response))) error = TransportError(NSURLErrorBadServerResponse);
+    LogChatImageRoute(flight, error);
     NSArray<TPKEmoteImageProtocol *> *consumers = flight.consumers.copy;
     [flights removeObjectForKey:flight.key];
     if (flight.task) [tasks removeObjectForKey:flight.task];

@@ -1,4 +1,5 @@
 #import "Chat/tpK-chat-runtime.h"
+#import "System/tpK-system-chat-highlights.h"
 // TwitchPlusK settings UI.
 
 #import "Settings/tpK-settings-controller.h"
@@ -16,12 +17,10 @@
 #import "Settings/tpK-chat-appearance-config.h"
 #import "Chat/Appearance/tpK-chat-event-appearance.h"
 #import "Localization/tpK-localization-manager.h"
-#import "System/tpK-system-native-behavior-hooks.h"
 #import "System/tpK-system-player-gestures.h"
-#import "System/tpK-system-player-reload.h"
-#import "System/tpK-system-autoclaim.h"
+#import "System/tpK-system-player-controls.h"
 #import "System/tpK-system-home-features.h"
-#import "System/tpK-system-tab-visibility.h"
+#import "System/tpK-system-tab-and-launch.h"
 #import "System/tpK-system-update-checker.h"
 #import "Adblock/tpK-adblock-settings.h"
 #import "Adblock/Emote/tpK-adblock-emote-proxy.h"
@@ -56,6 +55,14 @@ static UIColor *TPKCellBg(void) {
 static UIColor *TPKSeparatorColor(void) {
     if (TPKOLEDModeEnabled()) return [UIColor colorWithWhite:0.12 alpha:1.0];
     return [UIColor colorWithRed:0.165 green:0.165 blue:0.180 alpha:1.0]; // #2A2A2E
+}
+
+static const CGFloat kTPKSettingsSeparatorInset = 52.0;
+
+static UIView *TPKSettingsSelectionBackground(void) {
+    UIView *background = [UIView new];
+    background.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
+    return background;
 }
 
 // Accent violet.
@@ -276,19 +283,20 @@ static UIImageView *TPKIcon(NSString *sfName, UIColor *tint) {
     return iv;
 }
 
+static CGFloat TPKSettingsRowPadding(void);
+
 // Standard settings cell with icon, title, optional subtitle and info button.
 static UITableViewCell *TPKNavCell(NSString *title,
                                      NSString *subtitle,
                                      NSString *sfName,
                                      UIColor  *iconTint,
                                      NSString *infoKey) {
+    CGFloat extraPadding = TPKSettingsRowPadding();
     UITableViewCell *cell = [[UITableViewCell alloc]
         initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
     cell.accessoryType   = UITableViewCellAccessoryDisclosureIndicator;
     cell.backgroundColor = TPKCellBg();
-    cell.selectedBackgroundView = [[UIView alloc] init];
-    cell.selectedBackgroundView.backgroundColor =
-        [UIColor colorWithWhite:1.0 alpha:0.06];
+    cell.selectedBackgroundView = TPKSettingsSelectionBackground();
 
     UIImageView *icon = TPKIcon(sfName, iconTint);
     [cell.contentView addSubview:icon];
@@ -339,8 +347,8 @@ static UITableViewCell *TPKNavCell(NSString *title,
             [stack.leadingAnchor  constraintEqualToAnchor:icon.trailingAnchor constant:14],
             [stack.centerYAnchor  constraintEqualToAnchor:cell.contentView.centerYAnchor],
             // Keep the stack inside the cell.
-            [stack.topAnchor      constraintGreaterThanOrEqualToAnchor:cell.contentView.topAnchor constant:8],
-            [stack.bottomAnchor   constraintLessThanOrEqualToAnchor:cell.contentView.bottomAnchor constant:-8],
+            [stack.topAnchor      constraintGreaterThanOrEqualToAnchor:cell.contentView.topAnchor constant:8+extraPadding],
+            [stack.bottomAnchor   constraintLessThanOrEqualToAnchor:cell.contentView.bottomAnchor constant:-8-extraPadding],
         ]];
         if (infoButton) {
             [NSLayoutConstraint activateConstraints:@[
@@ -360,8 +368,8 @@ static UITableViewCell *TPKNavCell(NSString *title,
             // débordait vers la gauche, hors de la cellule.
             [titleLbl.leadingAnchor  constraintEqualToAnchor:icon.trailingAnchor constant:14],
             // Required vertical constraints resolve multi-line labels.
-            [titleLbl.topAnchor      constraintEqualToAnchor:cell.contentView.topAnchor constant:10],
-            [titleLbl.bottomAnchor   constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-10],
+            [titleLbl.topAnchor      constraintEqualToAnchor:cell.contentView.topAnchor constant:10+extraPadding],
+            [titleLbl.bottomAnchor   constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-10-extraPadding],
         ]];
         if (infoButton) {
             [NSLayoutConstraint activateConstraints:@[
@@ -418,9 +426,7 @@ static UITableViewCell *TPKGitHubRepositoryCell(void) {
     UITableViewCell *cell = [[UITableViewCell alloc]
         initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     cell.backgroundColor = TPKCellBg();
-    cell.selectedBackgroundView = [[UIView alloc] init];
-    cell.selectedBackgroundView.backgroundColor =
-        [UIColor colorWithWhite:1.0 alpha:0.06];
+    cell.selectedBackgroundView = TPKSettingsSelectionBackground();
 
     UIImageSymbolConfiguration *starConfig = [UIImageSymbolConfiguration
         configurationWithPointSize:17 weight:UIImageSymbolWeightMedium];
@@ -547,9 +553,7 @@ static UITableViewCell *TPKRightValueNavCell(NSString *title,
         initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     cell.backgroundColor = TPKCellBg();
-    cell.selectedBackgroundView = [[UIView alloc] init];
-    cell.selectedBackgroundView.backgroundColor =
-        [UIColor colorWithWhite:1.0 alpha:0.06];
+    cell.selectedBackgroundView = TPKSettingsSelectionBackground();
 
     UIImageView *icon = TPKIcon(sfName, iconTint);
     [cell.contentView addSubview:icon];
@@ -588,6 +592,106 @@ static UITableViewCell *TPKRightValueNavCell(NSString *title,
 }
 
 static char kTPKSwitchOnColorKey;
+
+static BOOL TPKSettingsUsesClassicUIKit(void) {
+    static BOOL classic;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        classic = !tpk_tabLiquidGlassAvailable() ||
+            [[NSBundle.mainBundle objectForInfoDictionaryKey:@"UIDesignRequiresCompatibility"] boolValue];
+    });
+    return classic;
+}
+
+static CGFloat TPKSettingsRowPadding(void) {
+    return TPKSettingsUsesClassicUIKit() ? 1.0 / 3.0 : 0.0;
+}
+
+static const CGFloat kTPKSettingsSwitchWidth = 63.0;
+static const CGFloat kTPKSettingsSwitchTrackHeight = 28.0;
+static const CGFloat kTPKSettingsSwitchThumbWidth = 37.0;
+static const CGFloat kTPKSettingsSwitchThumbInset = 2.0;
+static const CGFloat kTPKSettingsCardRadius = 26.0;
+
+@interface TPKSettingsSwitch : UISwitch
+@end
+
+@implementation TPKSettingsSwitch {
+    UIView *_face;
+    UIView *_track;
+    UIView *_thumb;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    self.clipsToBounds = YES;
+    _face = [UIView new];
+    _face.userInteractionEnabled = NO;
+    _face.accessibilityElementsHidden = YES;
+    _track = [UIView new];
+    _track.layer.cornerCurve = kCACornerCurveContinuous;
+    _track.layer.cornerRadius = kTPKSettingsSwitchTrackHeight / 2.0;
+    _thumb = [UIView new];
+    _thumb.backgroundColor = UIColor.whiteColor;
+    _thumb.layer.cornerCurve = kCACornerCurveContinuous;
+    _thumb.layer.cornerRadius = kTPKSettingsSwitchTrackHeight / 2.0 - kTPKSettingsSwitchThumbInset;
+    [_track addSubview:_thumb];
+    [_face addSubview:_track];
+    [self addSubview:_face];
+    [self addTarget:self action:@selector(tpk_valueChanged) forControlEvents:UIControlEventValueChanged];
+    return self;
+}
+
+- (CGSize)intrinsicContentSize {
+    return CGSizeMake(kTPKSettingsSwitchWidth, 44.0);
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    if (!_face) return;
+    [self bringSubviewToFront:_face];
+    _face.frame = self.bounds;
+    _face.backgroundColor = TPKCellBg();
+    CGFloat x = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft
+        ? 0 : CGRectGetWidth(self.bounds) - kTPKSettingsSwitchWidth;
+    _track.frame = CGRectMake(x, (CGRectGetHeight(self.bounds) - kTPKSettingsSwitchTrackHeight) / 2.0,
+                              kTPKSettingsSwitchWidth, kTPKSettingsSwitchTrackHeight);
+    [self tpk_updateFaceAnimated:NO];
+}
+
+- (void)setOn:(BOOL)on animated:(BOOL)animated {
+    [super setOn:on animated:animated];
+    [self tpk_updateFaceAnimated:animated];
+}
+
+- (void)tpk_valueChanged {
+    [self tpk_updateFaceAnimated:YES];
+}
+
+- (void)tpk_updateFaceAnimated:(BOOL)animated {
+    if (!_face) return;
+    CGFloat width = CGRectGetWidth(_track.bounds);
+    BOOL rightToLeft = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    CGFloat x = self.isOn != rightToLeft
+        ? width - kTPKSettingsSwitchThumbInset - kTPKSettingsSwitchThumbWidth
+        : kTPKSettingsSwitchThumbInset;
+    void (^update)(void) = ^{
+        self->_track.backgroundColor = self.isOn ? TPKAccent()
+            : [UIColor colorWithRed:0.357 green:0.357 blue:0.376 alpha:1.0];
+        self->_thumb.frame = CGRectMake(x, kTPKSettingsSwitchThumbInset, kTPKSettingsSwitchThumbWidth,
+            kTPKSettingsSwitchTrackHeight - 2.0 * kTPKSettingsSwitchThumbInset);
+    };
+    if (animated && !UIAccessibilityIsReduceMotionEnabled()) {
+        [UIView animateWithDuration:0.18 delay:0
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                         animations:update completion:nil];
+    } else {
+        update();
+    }
+}
+
+@end
 
 // Keeps a switch icon synchronized immediately after toggling.
 @interface TPKSwitchIconUpdater : NSObject
@@ -642,9 +746,11 @@ static UITableViewCell *TPKSwitchCell(NSString *title,
     lbl.translatesAutoresizingMaskIntoConstraints = NO;
     [cell.contentView addSubview:lbl];
 
-    UISwitch *sw = [[UISwitch alloc] init];
+    UISwitch *sw = TPKSettingsUsesClassicUIKit() ? [[TPKSettingsSwitch alloc] initWithFrame:CGRectZero] : [UISwitch new];
+    CGFloat extraPadding = TPKSettingsRowPadding();
     sw.on          = isOn;
     sw.onTintColor = TPKAccent();
+    sw.accessibilityLabel = title;
     [sw addTarget:target action:action forControlEvents:UIControlEventValueChanged];
     // Icon color follows the switch state.
     objc_setAssociatedObject(sw, &kTPKSwitchOnColorKey, iconTint,
@@ -654,6 +760,8 @@ static UITableViewCell *TPKSwitchCell(NSString *title,
  forControlEvents:UIControlEventValueChanged];
     sw.translatesAutoresizingMaskIntoConstraints = NO;
     [cell.contentView addSubview:sw];
+    if ([sw isKindOfClass:TPKSettingsSwitch.class])
+        [sw.widthAnchor constraintEqualToConstant:kTPKSettingsSwitchWidth].active = YES;
 
     UIButton *infoButton = infoKey.length > 0
         ? [TPKInfoTooltip infoButtonWithKey:infoKey] : nil;
@@ -672,8 +780,8 @@ static UITableViewCell *TPKSwitchCell(NSString *title,
 
         // Bound the label by the switch so long text cannot move the switch.
         [lbl.leadingAnchor   constraintEqualToAnchor:icon.trailingAnchor constant:14],
-        [lbl.topAnchor       constraintEqualToAnchor:cell.contentView.topAnchor constant:13],
-        [lbl.bottomAnchor    constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-13],
+        [lbl.topAnchor       constraintEqualToAnchor:cell.contentView.topAnchor constant:13+extraPadding],
+        [lbl.bottomAnchor    constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-13-extraPadding],
     ]];
 
     if (infoButton) {
@@ -851,15 +959,153 @@ static UIView *TPKSectionHeader(NSString *title, BOOL withLogo, NSString *infoKe
 
 // MARK: - Méthode utilitaire commune pour styleTableView
 
+static BOOL TPKUseSettingsCornerStyle(UITableView *tableView) {
+    return TPKSettingsUsesClassicUIKit() && tableView.style == UITableViewStyleInsetGrouped;
+}
+
 static void TPKStyleTableView(UITableView *tv) {
     tv.tintColor         = TPKAccent();
     tv.backgroundColor   = TPKBg();
     tv.separatorColor    = TPKSeparatorColor();
-    tv.separatorInset    = UIEdgeInsetsMake(0, 52, 0, 0);
+    tv.separatorInset    = UIEdgeInsetsMake(0, kTPKSettingsSeparatorInset, 0, 0);
+    if (TPKUseSettingsCornerStyle(tv))
+        tv.separatorStyle = UITableViewCellSeparatorStyleNone;
     // Default to content-driven row heights; controllers can override.
     tv.rowHeight         = UITableViewAutomaticDimension;
     tv.estimatedRowHeight = 60;
 }
+
+static UIImage *TPKSettingsBackIndicator(void) {
+    static UIImage *image;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(44, 44)];
+        image = [[renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+            [[UIColor colorWithWhite:0.17 alpha:1.0] setFill];
+            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(0, 0, 44, 44)] fill];
+            UIImageSymbolConfiguration *symbol = [UIImageSymbolConfiguration configurationWithPointSize:20
+                weight:UIImageSymbolWeightSemibold];
+            UIImage *chevron = [[UIImage systemImageNamed:@"chevron.backward" withConfiguration:symbol]
+                imageWithTintColor:UIColor.whiteColor renderingMode:UIImageRenderingModeAlwaysOriginal];
+            [chevron drawAtPoint:CGPointMake((44 - chevron.size.width) / 2, (44 - chevron.size.height) / 2)];
+        }] imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    });
+    return image;
+}
+
+static UINavigationBarAppearance *TPKSettingsBackAppearance(UINavigationBarAppearance *original) {
+    if (!original) return nil;
+    UINavigationBarAppearance *appearance = [original copy];
+    appearance.backgroundEffect = nil;
+    appearance.backgroundColor = TPKBg();
+    appearance.shadowColor = UIColor.clearColor;
+    return appearance;
+}
+
+@interface TPKSettingsCardBackground : UIView
+@property (nonatomic, strong, readonly) UIView *divider;
+@end
+
+@implementation TPKSettingsCardBackground
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    _divider = [UIView new];
+    _divider.translatesAutoresizingMaskIntoConstraints = NO;
+    _divider.userInteractionEnabled = NO;
+    [self addSubview:_divider];
+    [NSLayoutConstraint activateConstraints:@[
+        [_divider.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:kTPKSettingsSeparatorInset],
+        [_divider.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        [_divider.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+        [_divider.heightAnchor constraintEqualToConstant:1],
+    ]];
+    return self;
+}
+@end
+
+static void TPKRoundSettingsCell(UITableView *tableView, UITableViewCell *cell, NSIndexPath *indexPath) {
+    NSInteger last = [tableView numberOfRowsInSection:indexPath.section] - 1;
+    CACornerMask corners = 0;
+    if (indexPath.row == 0) corners |= kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+    if (indexPath.row == last) corners |= kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+
+    if (![cell.backgroundView isKindOfClass:TPKSettingsCardBackground.class]) {
+        cell.backgroundColor = UIColor.clearColor;
+        cell.backgroundView = [TPKSettingsCardBackground new];
+    }
+    TPKSettingsCardBackground *background = (TPKSettingsCardBackground *)cell.backgroundView;
+    background.backgroundColor = TPKCellBg();
+    background.divider.hidden = indexPath.row == last;
+    background.divider.backgroundColor = TPKSeparatorColor();
+    if (!cell.selectedBackgroundView && cell.selectionStyle != UITableViewCellSelectionStyleNone)
+        cell.selectedBackgroundView = TPKSettingsSelectionBackground();
+    BOOL clipsCorners = corners != 0;
+    CGFloat radius = clipsCorners ? kTPKSettingsCardRadius : 0.0;
+    UIView *backgrounds[] = {cell, background, cell.selectedBackgroundView};
+    for (NSUInteger i = 0; i < sizeof(backgrounds) / sizeof(backgrounds[0]); i++) {
+        CALayer *layer = backgrounds[i].layer;
+        if (!layer) continue;
+        if (![layer.cornerCurve isEqualToString:kCACornerCurveContinuous])
+            layer.cornerCurve = kCACornerCurveContinuous;
+        if (layer.maskedCorners != corners) layer.maskedCorners = corners;
+        if (layer.cornerRadius != radius) layer.cornerRadius = radius;
+        if (layer.masksToBounds != clipsCorners) layer.masksToBounds = clipsCorners;
+    }
+}
+
+@implementation TPKGroupedSettingsController
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    if (!TPKSettingsUsesClassicUIKit()) return;
+    self.navigationItem.backButtonDisplayMode = UINavigationItemBackButtonDisplayModeMinimal;
+    NSArray<UIViewController *> *stack = self.navigationController.viewControllers;
+    NSUInteger index = [stack indexOfObjectIdenticalTo:self];
+    if (index == NSNotFound || index == 0 ||
+        ![stack[index - 1] isKindOfClass:TPKGroupedSettingsController.class]) return;
+
+    UINavigationBar *bar = self.navigationController.navigationBar;
+    self.navigationItem.standardAppearance = TPKSettingsBackAppearance(bar.standardAppearance);
+    self.navigationItem.scrollEdgeAppearance = TPKSettingsBackAppearance(bar.scrollEdgeAppearance ?: bar.standardAppearance);
+    self.navigationItem.compactAppearance = TPKSettingsBackAppearance(bar.compactAppearance ?: bar.standardAppearance);
+    if (!self.navigationItem.leftBarButtonItem) {
+        UIButton *back = [UIButton buttonWithType:UIButtonTypeCustom];
+        back.frame = CGRectMake(0, 0, 44, 44);
+        [back setImage:TPKSettingsBackIndicator() forState:UIControlStateNormal];
+        back.accessibilityLabel = L(@"common_back");
+        [back addTarget:self action:@selector(tpk_popSettingsPage) forControlEvents:UIControlEventTouchUpInside];
+        [NSLayoutConstraint activateConstraints:@[
+            [back.widthAnchor constraintEqualToConstant:44],
+            [back.heightAnchor constraintEqualToConstant:44],
+        ]];
+        self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithCustomView:back];
+    }
+    UIEdgeInsets insets = self.tableView.contentInset;
+    insets.top = MAX(insets.top, 10.0);
+    self.tableView.contentInset = insets;
+}
+
+- (void)tpk_popSettingsPage {
+    [self.navigationController popViewControllerAnimated:YES];
+}
+
+- (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell
+ forRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (TPKUseSettingsCornerStyle(tableView)) TPKRoundSettingsCell(tableView, cell, indexPath);
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    UITableView *tableView = self.tableView;
+    if (!TPKUseSettingsCornerStyle(tableView)) return;
+    for (UITableViewCell *cell in tableView.visibleCells) {
+        NSIndexPath *indexPath = [tableView indexPathForCell:cell];
+        if (indexPath) TPKRoundSettingsCell(tableView, cell, indexPath);
+    }
+}
+
+@end
 
 // Re-style and reload settings screens after an OLED-mode change.
 static void TPKApplyOLEDStyle(UITableViewController *controller) {
@@ -1316,7 +1562,7 @@ typedef NS_ENUM(NSInteger, TPKHomeSection) {
     TPKChannelContext *context = TPKCurrentChannelContext();
     NSString *channel = mgr.currentChannelName.length
         ? mgr.currentChannelName
-        : (context.channelName.length ? context.channelName : context.displayName);
+        : context.channelName;
     if (!channel.length && context.channelID != 0) {
         channel = [NSString stringWithFormat:@"ID %u", context.channelID];
     }
@@ -2965,6 +3211,7 @@ typedef NS_ENUM(NSInteger, TPKAppearanceEmoteRow) {
 typedef NS_ENUM(NSInteger, TPKAppearanceInterfaceRow) {
     TPKAppearanceInterfaceRowTheme = 0,        // mode OLED
     TPKAppearanceInterfaceRowTabBar = 1,
+    TPKAppearanceInterfaceRowChatHighlights,
 };
 
 static UIColor *TPKAppearanceOptionColor(TPKAppearanceEmoteRow row) {
@@ -3008,6 +3255,45 @@ static NSString *TPKPickerOpeningModeTitle(NSString *mode) {
     return L(@"picker_opening_favorites");
 }
 
+@interface TPKChatHighlightsSettingsController : UITableViewController
+@end
+
+@implementation TPKChatHighlightsSettingsController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = L(@"chat_highlights_title");
+    TPKStyleTableView(self.tableView);
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return TPKChatHighlightCount;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    NSArray<NSString *> *labels = @[@"chat_highlights_pinned",
+        @"chat_highlights_hype_train", @"chat_highlights_prediction", @"chat_highlights_poll",
+        @"chat_highlights_goal", @"chat_highlights_drops"];
+    NSArray<NSString *> *icons = @[@"pin", @"flame", @"chart.line.uptrend.xyaxis",
+        @"chart.bar", @"target", @"shippingbox"];
+    TPKChatHighlight option = (TPKChatHighlight)indexPath.row;
+    UITableViewCell *cell = TPKSwitchCell(L(labels[option]), icons[option], TPKAccent(),
+        TPKChatHighlightSetting(option), self, @selector(tpk_toggleHighlight:), nil);
+    for (UIView *view in cell.contentView.subviews) {
+        if ([view isKindOfClass:UISwitch.class]) {
+            view.tag = option;
+            break;
+        }
+    }
+    return cell;
+}
+
+- (void)tpk_toggleHighlight:(UISwitch *)sender {
+    TPKSetChatHighlightSetting((TPKChatHighlight)sender.tag, sender.isOn);
+}
+
+@end
+
 @interface TPKAppearancePageController ()
 @property (nonatomic) BOOL pickerDimensionsOnly;
 @end
@@ -3046,7 +3332,7 @@ static NSString *TPKPickerOpeningModeTitle(NSString *mode) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         groups = @[
-            @[@(TPKAppearanceInterfaceRowTheme), @(TPKAppearanceInterfaceRowTabBar)],
+            @[@(TPKAppearanceInterfaceRowTheme), @(TPKAppearanceInterfaceRowTabBar), @(TPKAppearanceInterfaceRowChatHighlights)],
             @[@(TPKAppearanceEmoteRowChatEnabled), @(TPKAppearanceEmoteRowSize), @(TPKAppearanceEmoteRowResolution)],
             @[@(TPKAppearanceEmoteRowDeletedMode), @(TPKAppearanceEmoteRowDeletedStyle), @(TPKAppearanceEmoteRowDeletedOpacity)],
             @[@(TPKAppearanceEmoteRowFirstEnabled), @(TPKChatEventGroupDeleted), @0, @1, @2, @3, @4, @5, @6, @7],
@@ -3172,7 +3458,7 @@ static NSString *TPKPickerOpeningModeTitle(NSString *mode) {
         }
     }
     if (ip.section == TPKAppearanceSectionInterface) {
-        switch ((TPKAppearanceInterfaceRow)ip.row) {
+        switch ((TPKAppearanceInterfaceRow)[self tpk_rowsForSection:ip.section][ip.row].integerValue) {
             case TPKAppearanceInterfaceRowTheme:
                 return TPKSwitchCell(L(@"switch_oled_mode"),
                             @"circle.lefthalf.filled",
@@ -3183,6 +3469,9 @@ static NSString *TPKPickerOpeningModeTitle(NSString *mode) {
                 // Les deux réglages sont liés : ils se règlent sur l'écran dédié.
                 return TPKNavCell(L(@"section_tab_bar"), nil,
                     @"rectangle.split.3x1.fill", UIColor.systemBlueColor, @"desc_tab_bar");
+            case TPKAppearanceInterfaceRowChatHighlights:
+                return TPKNavCell(L(@"chat_highlights_title"), nil,
+                    @"text.bubble", UIColor.systemPurpleColor, nil);
             default:
                 break;
         }
@@ -3194,9 +3483,13 @@ static NSString *TPKPickerOpeningModeTitle(NSString *mode) {
     [tv deselectRowAtIndexPath:ip animated:YES];
     if (!self.pickerDimensionsOnly && ip.section == TPKAppearanceSectionEvents) return;
     if (!self.pickerDimensionsOnly && ip.section == TPKAppearanceSectionInterface) {
-        if (ip.row == TPKAppearanceInterfaceRowTabBar) {
+        NSInteger row = [self tpk_rowsForSection:ip.section][ip.row].integerValue;
+        if (row == TPKAppearanceInterfaceRowTabBar) {
             [self.navigationController pushViewController:
                 [[TPKTabBarSettingsController alloc] init] animated:YES];
+        } else if (row == TPKAppearanceInterfaceRowChatHighlights) {
+            [self.navigationController pushViewController:[[TPKChatHighlightsSettingsController alloc]
+                initWithStyle:UITableViewStyleInsetGrouped] animated:YES];
         }
         return;
     }
@@ -3684,9 +3977,6 @@ static NSArray<NSString *> *TPKTPKIDsFromPCFavorites(NSArray *rawFavorites) {
     self.title = L(@"title_contenu");
     TPKStyleTableView(self.tableView);
     TPKRegisterOLEDObserver(self);
-    [[NSNotificationCenter defaultCenter] addObserver:self
-        selector:@selector(tpk_autoClaimRuntimeStateDidChange:)
-            name:TPKAutoClaimRuntimeStateDidChangeNotification object:nil];
 }
 
 - (void)tpk_oledModeDidChange {
@@ -3695,12 +3985,6 @@ static NSArray<NSString *> *TPKTPKIDsFromPCFavorites(NSArray *rawFavorites) {
     });
 }
 
-- (void)tpk_autoClaimRuntimeStateDidChange:(NSNotification *)notification {
-    (void)notification;
-    if (!self.isViewLoaded || !self.view.window) return;
-    [TPKInfoTooltip dismiss];
-    [self.tableView reloadData];
-}
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
@@ -3870,8 +4154,7 @@ static NSArray<NSString *> *TPKTPKIDsFromPCFavorites(NSArray *rawFavorites) {
     cell.backgroundColor = TPKCellBg();
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     cell.accessoryType  = UITableViewCellAccessoryDisclosureIndicator;
-    cell.selectedBackgroundView = [[UIView alloc] init];
-    cell.selectedBackgroundView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
+    cell.selectedBackgroundView = TPKSettingsSelectionBackground();
 
     UIView *icon = TPKFavoriteEmotePreview(favs);
     [cell.contentView addSubview:icon];
@@ -3971,7 +4254,6 @@ static NSArray<NSString *> *TPKTPKIDsFromPCFavorites(NSArray *rawFavorites) {
 
 - (void)toggleAutoCollect:(UISwitch *)sw {
     TPKSetBool(kTCLiveAutoCollectChannelPoints, sw.isOn);
-    TPKAutoClaimSettingsDidChange();
 }
 - (void)toggleKeepLiveFeedPlaying:(UISwitch *)sw {
     tpk_setKeepLiveFeedPlayingEnabled(sw.isOn);
@@ -4284,10 +4566,13 @@ typedef NS_ENUM(NSInteger, TPKTabBarSettingsSection) {
     return tab == TPKTabItemHome || tab == TPKTabItemExplore;
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 3; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv {
+    return TPKTabBarSettingsSectionHidden + 1;
+}
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
-    if (section == TPKTabBarSettingsSectionLaunch) return [self tpk_hasSubpage] ? 2 : 1;
+    if (section == TPKTabBarSettingsSectionLaunch)
+        return 1 + ([self tpk_hasSubpage] ? 1 : 0) + (tpk_tabLiquidGlassAvailable() ? 1 : 0);
     return section == TPKTabBarSettingsSectionVisible ? self.visibleTabs.count : self.hiddenTabs.count;
 }
 
@@ -4297,7 +4582,9 @@ typedef NS_ENUM(NSInteger, TPKTabBarSettingsSection) {
     return TPKSectionHeader(L(key), NO, nil);
 }
 
-- (CGFloat)tableView:(UITableView *)tv heightForHeaderInSection:(NSInteger)section { return 38; }
+- (CGFloat)tableView:(UITableView *)tv heightForHeaderInSection:(NSInteger)section {
+    return 38;
+}
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)section {
     return nil;
@@ -4366,6 +4653,11 @@ typedef NS_ENUM(NSInteger, TPKTabBarSettingsSection) {
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    if (ip.section == TPKTabBarSettingsSectionLaunch && tpk_tabLiquidGlassAvailable() &&
+        ip.row == ([self tpk_hasSubpage] ? 2 : 1)) {
+        return TPKSwitchCell(L(@"tab_bar_liquid_glass"), @"sparkles", TPKAccent(),
+            tpk_tabLiquidGlassEnabled(), self, @selector(toggleLiquidGlass:), @"desc_liquid_glass");
+    }
     if (ip.section == TPKTabBarSettingsSectionLaunch && ip.row == 0) return [self tpk_previewCell];
     UITableViewCellStyle style = ip.section == TPKTabBarSettingsSectionLaunch ?
         UITableViewCellStyleValue1 : UITableViewCellStyleDefault;
@@ -4403,7 +4695,7 @@ typedef NS_ENUM(NSInteger, TPKTabBarSettingsSection) {
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
     if (ip.section != TPKTabBarSettingsSectionLaunch) return;
-    if (ip.row == 1) [self openTabPagePicker:[tv cellForRowAtIndexPath:ip]];
+    if (ip.row == 1 && [self tpk_hasSubpage]) [self openTabPagePicker:[tv cellForRowAtIndexPath:ip]];
 }
 
 - (void)tpk_previewTapped:(UIButton *)button {
@@ -4412,6 +4704,18 @@ typedef NS_ENUM(NSInteger, TPKTabBarSettingsSection) {
     TPKLaunchDestination current = tpk_launchDestination();
     tpk_setLaunchDestination(tpk_launchDestinationTab(current) == item ? current : TPKDefaultDestinationForTab(item));
     [self tpk_reloadTabs];
+}
+
+- (void)toggleLiquidGlass:(UISwitch *)sender {
+    tpk_setTabLiquidGlassEnabled(sender.isOn);
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:L(@"oled_restart_title")
+                         message:L(@"tab_bar_liquid_glass_restart")
+                  preferredStyle:UIAlertControllerStyleAlert];
+    alert.view.tintColor = TPKAccent();
+    [alert addAction:[UIAlertAction actionWithTitle:L(@"common_ok")
+        style:UIAlertActionStyleDefault handler:nil]];
+    TPKPresentAlert(self, alert);
 }
 
 - (void)openTabPagePicker:(UIView *)anchor {
@@ -4439,12 +4743,12 @@ typedef NS_ENUM(NSInteger, TPKTabBarSettingsSection) {
 }
 
 - (BOOL)tableView:(UITableView *)tv canEditRowAtIndexPath:(NSIndexPath *)ip {
-    if (ip.section == TPKTabBarSettingsSectionVisible && self.visibleTabs.count <= 1) return NO;
-    return ip.section != TPKTabBarSettingsSectionLaunch;
+    if (ip.section == TPKTabBarSettingsSectionVisible) return self.visibleTabs.count > 1;
+    return ip.section == TPKTabBarSettingsSectionHidden;
 }
 
 - (BOOL)tableView:(UITableView *)tv shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)ip {
-    return ip.section != TPKTabBarSettingsSectionLaunch;
+    return ip.section == TPKTabBarSettingsSectionVisible || ip.section == TPKTabBarSettingsSectionHidden;
 }
 
 - (UITableViewCellEditingStyle)tableView:(UITableView *)tv editingStyleForRowAtIndexPath:(NSIndexPath *)ip {
@@ -4458,7 +4762,7 @@ typedef NS_ENUM(NSInteger, TPKTabBarSettingsSection) {
 }
 
 - (void)tableView:(UITableView *)tv commitEditingStyle:(UITableViewCellEditingStyle)style forRowAtIndexPath:(NSIndexPath *)ip {
-    if (ip.section == TPKTabBarSettingsSectionLaunch) return;
+    if (ip.section != TPKTabBarSettingsSectionVisible && ip.section != TPKTabBarSettingsSectionHidden) return;
     BOOL hide = ip.section == TPKTabBarSettingsSectionVisible;
     if (hide && tpk_tabVisibleCount() <= 1) return;
     TPKTabItem item = (TPKTabItem)(hide ? self.visibleTabs : self.hiddenTabs)[ip.row].integerValue;
@@ -4776,8 +5080,7 @@ typedef NS_ENUM(NSInteger, TPKTabBarSettingsSection) {
         initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     cell.backgroundColor = TPKCellBg();
-    cell.selectedBackgroundView = [[UIView alloc] init];
-    cell.selectedBackgroundView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
+    cell.selectedBackgroundView = TPKSettingsSelectionBackground();
 
     // Emote image, using URLCache when available.
     UIImageView *thumb = [[UIImageView alloc] init];
@@ -4887,10 +5190,9 @@ forRowAtIndexPath:(NSIndexPath *)ip {
 // MARK: - TPKHookDiagnosticsController
 // Reports whether targeted classes and selectors resolve in this Twitch build.
 
-@interface TPKHookDiagnosticsController : UITableViewController
+@interface TPKHookDiagnosticsController : TPKGroupedSettingsController
 @property (nonatomic, copy) NSArray<NSDictionary<NSString *, id> *> *items;
 @property (nonatomic, copy) NSArray<NSDictionary<NSString *, id> *> *providerItems;
-@property (nonatomic, strong) TPKAutoClaimDiagnosticsState *autoClaimState;
 @end
 
 @implementation TPKHookDiagnosticsController
@@ -4939,7 +5241,6 @@ forRowAtIndexPath:(NSIndexPath *)ip {
 - (void)reloadDiagnostics {
     self.items = TPKHookDiagnosticItems();
     self.providerItems = TPKEmoteProviderDiagnosticItems();
-    self.autoClaimState = TPKAutoClaimDiagnosticsCurrentState();
     if (self.isViewLoaded) [self.tableView reloadData];
 }
 
@@ -4956,82 +5257,10 @@ forRowAtIndexPath:(NSIndexPath *)ip {
     [self reloadDiagnostics];
 }
 
-- (NSArray<NSString *> *)tpk_autoClaimDiagnosticTitles {
-    return @[
-        L(@"diagnostics_autoclaim_rn_host"),
-        L(@"diagnostics_autoclaim_rn_chest"),
-        L(@"diagnostics_autoclaim_balance"),
-        L(@"diagnostics_autoclaim_watcher"),
-    ];
-}
-
-- (NSArray<NSString *> *)tpk_autoClaimDiagnosticValues {
-    TPKAutoClaimDiagnosticsState *state = self.autoClaimState;
-    NSString *(^yesNo)(BOOL) = ^NSString *(BOOL value) {
-        return L(value ? @"diagnostics_autoclaim_yes"
-                       : @"diagnostics_autoclaim_no");
-    };
-
-    NSString *balanceText = L(@"diagnostics_autoclaim_no");
-    if (state.rnBalanceKnown) {
-        balanceText = [NSString stringWithFormat:@"%lld", (long long)state.rnBalance];
-    }
-
-    return @[
-        yesNo(state.rnChatHostDetected),
-        yesNo(state.rnChestDetected),
-        balanceText,
-        yesNo(state.watcherActive),
-    ];
-}
-
-- (UITableViewCell *)tpk_autoClaimDiagnosticCellForRow:(NSInteger)row
-                                               tableView:(UITableView *)tableView {
-    static NSString *reuseIdentifier = @"TPKAutoClaimDiagnosticCell";
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:reuseIdentifier];
-    if (!cell) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
-                                      reuseIdentifier:reuseIdentifier];
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    }
-
-    NSArray<NSString *> *titles = [self tpk_autoClaimDiagnosticTitles];
-    NSArray<NSString *> *values = [self tpk_autoClaimDiagnosticValues];
-    if (row < 0 || row >= (NSInteger)titles.count || row >= (NSInteger)values.count) {
-        return cell;
-    }
-
-    cell.backgroundColor = TPKCellBg();
-    cell.textLabel.text = titles[row];
-    cell.textLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightRegular];
-    cell.textLabel.textColor = UIColor.whiteColor;
-    cell.textLabel.numberOfLines = 0;
-    cell.detailTextLabel.text = values[row];
-    cell.detailTextLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightMedium];
-    cell.detailTextLabel.numberOfLines = 0;
-
-    UIColor *valueColor = TPKGray();
-    if (row < 4) {
-        switch (row) {
-            case 0: valueColor = self.autoClaimState.rnChatHostDetected
-                ? UIColor.systemGreenColor : UIColor.systemRedColor; break;
-            case 1: valueColor = self.autoClaimState.rnChestDetected
-                ? UIColor.systemGreenColor : UIColor.systemRedColor; break;
-            case 2: valueColor = self.autoClaimState.rnBalanceKnown
-                ? UIColor.systemGreenColor : UIColor.systemGrayColor; break;
-            case 3: valueColor = self.autoClaimState.watcherActive
-                ? UIColor.systemGreenColor : UIColor.systemRedColor; break;
-            default: break;
-        }
-    }
-    cell.detailTextLabel.textColor = valueColor;
-    return cell;
-}
 
 - (NSArray<NSDictionary<NSString *, id> *> *)tpk_itemsForGroup:(NSInteger)group {
-    // Sections 0 and 3 are reserved for provider API and Auto Claim rows.
-    if (group < 1 || group > 4 || group == 3) return @[];
-    NSInteger hookGroup = group <= 2 ? group - 1 : group - 2;
+    if (group < 1 || group > 3) return @[];
+    NSInteger hookGroup = group - 1;
     NSPredicate *predicate = [NSPredicate predicateWithBlock:
         ^BOOL(NSDictionary<NSString *, id> *item, NSDictionary *bindings) {
             (void)bindings;
@@ -5056,11 +5285,10 @@ forRowAtIndexPath:(NSIndexPath *)ip {
     return indexPath.row < (NSInteger)groupItems.count ? groupItems[indexPath.row] : nil;
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 5; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return [self tpk_emoteProviderItems].count;
-    if (section == 3) return 4;
     return [self tpk_itemsForGroup:section].count;
 }
 
@@ -5144,10 +5372,6 @@ forRowAtIndexPath:(NSIndexPath *)ip {
         return [self tpk_emoteProviderDiagnosticCellForRow:indexPath.row
                                                    tableView:tableView];
     }
-    if (indexPath.section == 3) {
-        return [self tpk_autoClaimDiagnosticCellForRow:indexPath.row
-                                              tableView:tableView];
-    }
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"TPKHookDiagnosticCell"];
     if (!cell) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
@@ -5192,16 +5416,14 @@ forRowAtIndexPath:(NSIndexPath *)ip {
         @"diagnostics_group_emote_providers",
         @"diagnostics_group_proxy",
         @"diagnostics_group_vaft",
-        @"diagnostics_autoclaim_group",
         @"diagnostics_group_twitchplusk",
     ];
     return section < (NSInteger)keys.count ? L(keys[section]) : nil;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 3) return L(@"diagnostics_autoclaim_subtitle");
     // Show the playback note once below the last group.
-    return section == 4 ? L(@"diagnostics_footer") : nil;
+    return section == 3 ? L(@"diagnostics_footer") : nil;
 }
 
 @end
@@ -5402,9 +5624,7 @@ typedef NS_ENUM(NSInteger, TPKLogsRow) {
             initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
         cell.accessoryType   = UITableViewCellAccessoryDisclosureIndicator;
         cell.backgroundColor = TPKCellBg();
-        cell.selectedBackgroundView = [[UIView alloc] init];
-        cell.selectedBackgroundView.backgroundColor =
-            [UIColor colorWithWhite:1.0 alpha:0.06];
+        cell.selectedBackgroundView = TPKSettingsSelectionBackground();
         UIImageView *icon = TPKIcon(@"trash.circle",
                                       UIColor.systemOrangeColor);
         [cell.contentView addSubview:icon];
@@ -5479,9 +5699,7 @@ typedef NS_ENUM(NSInteger, TPKLogsRow) {
                     UITableViewCell *cell = [[UITableViewCell alloc]
                         initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
                     cell.backgroundColor = TPKCellBg();
-                    cell.selectedBackgroundView = [[UIView alloc] init];
-                    cell.selectedBackgroundView.backgroundColor =
-                        [UIColor colorWithWhite:1.0 alpha:0.06];
+                    cell.selectedBackgroundView = TPKSettingsSelectionBackground();
                     UIImageView *icon = TPKIcon(@"doc.on.doc", TPKAccent());
                     [cell.contentView addSubview:icon];
                     UILabel *lbl = [[UILabel alloc] init];
@@ -5516,9 +5734,7 @@ typedef NS_ENUM(NSInteger, TPKLogsRow) {
                     UITableViewCell *cell = [[UITableViewCell alloc]
                         initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
                     cell.backgroundColor = TPKCellBg();
-                    cell.selectedBackgroundView = [[UIView alloc] init];
-                    cell.selectedBackgroundView.backgroundColor =
-                        [UIColor colorWithWhite:1.0 alpha:0.06];
+                    cell.selectedBackgroundView = TPKSettingsSelectionBackground();
                     UIImageView *icon = TPKIcon(@"trash", UIColor.systemRedColor);
                     [cell.contentView addSubview:icon];
                     UILabel *lbl = [[UILabel alloc] init];
@@ -5557,9 +5773,7 @@ typedef NS_ENUM(NSInteger, TPKLogsRow) {
                 initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
             cell.accessoryType   = UITableViewCellAccessoryDisclosureIndicator;
             cell.backgroundColor = TPKCellBg();
-            cell.selectedBackgroundView = [[UIView alloc] init];
-            cell.selectedBackgroundView.backgroundColor =
-                [UIColor colorWithWhite:1.0 alpha:0.06];
+            cell.selectedBackgroundView = TPKSettingsSelectionBackground();
 
             UIImageView *icon = TPKIcon(@"doc.text.magnifyingglass",
                                           UIColor.systemBlueColor);
@@ -5609,27 +5823,31 @@ typedef NS_ENUM(NSInteger, TPKLogsRow) {
             L(@"log_cat_errors"), L(@"log_cat_chat_custom"),
             L(@"log_cat_channel_points"), L(@"log_cat_tap"),
             L(@"log_cat_channel_resolver"),
+            L(@"log_cat_emote_proxy"),
         ];
         NSArray<NSString *> *icons = @[
             @"exclamationmark.triangle.fill", @"hammer.fill", @"gift.fill",
             @"hand.tap.fill",
             @"arrow.triangle.branch",
+            @"network",
         ];
         // Couleurs correspondantes.
         NSArray<UIColor *> *colors = @[
             UIColor.systemRedColor, UIColor.systemOrangeColor, UIColor.systemYellowColor,
             UIColor.systemGreenColor,
-            UIColor.systemPurpleColor,
+            UIColor.systemPurpleColor, UIColor.systemBlueColor,
         ];
         NSArray<NSNumber *> *values = @[
             @(mgr.logErrors), @(mgr.logChat), @(mgr.logChannelPoints),
             @(mgr.logTap),
             @(mgr.logChannelResolver),
+            @(mgr.logEmoteProxy),
         ];
         NSArray *selectors = @[
             @"toggleLogErrors:", @"toggleLogChat:", @"toggleLogChannelPoints:",
             @"toggleLogTap:",
             @"toggleLogChannelResolver:",
+            @"toggleLogEmoteProxy:",
         ];
 
         UITableViewCell *cell = TPKSwitchCell(titles[catIdx],
@@ -5899,5 +6117,6 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
 - (void)toggleLogChannelPoints:(UISwitch *)sw    { [TPKManager sharedManager].logChannelPoints    = sw.isOn; }
 - (void)toggleLogTap:(UISwitch *)sw              { [TPKManager sharedManager].logTap              = sw.isOn; }
 - (void)toggleLogChannelResolver:(UISwitch *)sw  { [TPKManager sharedManager].logChannelResolver  = sw.isOn; }
+- (void)toggleLogEmoteProxy:(UISwitch *)sw { [TPKManager sharedManager].logEmoteProxy = sw.isOn; }
 
 @end

@@ -283,11 +283,7 @@ static BOOL tpk_isLegacyBitsButton(UIView *view) {
            [view.accessibilityIdentifier isEqualToString:@"chat_input_bits_button"];
 }
 
-static UIView *tpk_legacyPickerBitsForView(UIView *view) {
-    UIView *input = tpk_legacyPickerInputForView(view);
-    if (!input) return nil;
-    if (tpk_isLegacyBitsButton(view)) return view;
-    if (view != input && ![NSStringFromClass(view.class).lowercaseString containsString:@"emoticon"]) return nil;
+static UIView *tpk_legacyPickerBitsInInput(UIView *input) {
     NSMutableArray<UIView *> *views = [NSMutableArray arrayWithArray:input.subviews];
     for (NSUInteger i = 0; i < views.count; i++) {
         UIView *candidate = views[i];
@@ -519,10 +515,26 @@ void tpk_handleChatTrayButtonLifecycle(UIView *view) {
         });
         return;
     }
-    BOOL isEmote = tpk_isNativeEmoteButton(view);
-    UIView *native = [view.accessibilityIdentifier isEqualToString:@"chat-tray-button-bits"] ? view :
-        (isEmote && !tpk_legacyPickerInputForView(view) ?
-         tpk_findRNTraySibling(view, @"chat-tray-button-bits") : tpk_legacyPickerBitsForView(view));
+    if (!view.window) return;
+    NSString *identifier = view.accessibilityIdentifier;
+    BOOL isEmote = [identifier isEqualToString:@"chat-tray-button-emote"];
+    UIView *native = nil;
+    if ([identifier isEqualToString:@"chat-tray-button-bits"]) {
+        native = view;
+    } else if (isEmote) {
+        native = tpk_findRNTraySibling(view, @"chat-tray-button-bits");
+    } else {
+        NSString *className = NSStringFromClass(view.class);
+        BOOL isInput = [className isEqualToString:@"Twitch.ChatInputView"];
+        NSString *lowercaseName = className.lowercaseString;
+        BOOL isBits = [identifier isEqualToString:@"chat_input_bits_button"] ||
+            [lowercaseName containsString:@"bitsbutton"];
+        isEmote = [lowercaseName containsString:@"emoticon"];
+        if (!isInput && !isBits && !isEmote) return;
+        UIView *input = isInput ? view : tpk_legacyPickerInputForView(view);
+        if (!input) return;
+        native = isBits ? view : tpk_legacyPickerBitsInInput(input);
+    }
     if (!native.window && isEmote) native = view;
     if (!native.window) return;
     UIView *previous = tpk_pickerChatButtonNative;
@@ -607,7 +619,6 @@ void tpk_handleChatTrayButtonLifecycle(UIView *view) {
 - (void)_tpk_badgesCatalogDidUpdate:(NSNotification *)notification;
 - (void)_tpk_deviceOrientationDidChange:(NSNotification *)notification;
 - (void)_tpk_applyCatalogUpdateNow;
-- (void)_tpk_prewarmPickerViewportImages;
 - (void)_tpk_normalizeActivePickerTab;
 - (BOOL)_tpk_selectInitialProviderIfNeeded;
 - (TPKEmoteProviderID)_tpk_providerForPickerTab:(NSInteger)tab;
@@ -668,10 +679,6 @@ void tpk_handleChatTrayButtonLifecycle(UIView *view) {
         _pickerOpeningLocationExplicit = NO;
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(_tpk_appearanceDidChange:)
             name:TPKChatAppearanceConfigDidChangeNotification object:nil];
-        [[NSNotificationCenter defaultCenter] addObserver:self
-                                                  selector:@selector(_tpk_emoteCatalogDidUpdate:)
-                                                      name:TPKEmoteCatalogDidUpdateNotification
-                                                    object:nil];
         [[NSNotificationCenter defaultCenter] addObserver:self
                                                   selector:@selector(_tpk_emoteCatalogDidUpdate:)
                                                       name:TPKProviderCatalogDidUpdateNotification
@@ -1380,9 +1387,6 @@ static UIImage *TPKPickerAspectFitProviderLogo(UIImage *image, CGFloat maxWidth,
 - (void)_tpk_applyCatalogUpdateNow {
     self.pickerCatalogReloadPending = NO;
     [self _tpk_reloadCatalogSnapshotReloadCollection:YES];
-    [self _tpk_prewarmPickerViewportImages];
-
-    // Avoid a duplicate layout pass; the reload already schedules one.
 }
 
 - (void)_tpk_appearanceDidChange:(NSNotification *)notification {
@@ -1487,7 +1491,6 @@ static UIImage *TPKPickerAspectFitProviderLogo(UIImage *image, CGFloat maxWidth,
     // Restore the content offset after presentation.
     [self.emoteCollectionView.collectionViewLayout invalidateLayout];
     [self.emoteCollectionView setContentOffset:CGPointZero animated:NO];
-    [self _tpk_prewarmPickerViewportImages];
 
     // ── inputView = picker (keyboard-replacement mode) ──────────────────────
     // Use the picker as inputView while keeping TextEntryView first responder.
@@ -2958,49 +2961,6 @@ return hostWindow ? hostWindow.bounds.size : UIScreen.mainScreen.bounds.size;
 
 // ── Helper : emote à partir d'un indexPath ─────────────────────────────────
 // The active tab selects the emote array.
-
-// Prewarm the displayed emotes after sorting; cellFor and willDisplay update cells.
-static void tpk_warmEmoteForPicker(TPKEmoteImageCache *cache, TPKEmote *emote) {
-    if (!emote) return;
-    NSURL *imageURL = TPKPickerImageURLForEmote(emote);
-    if (!imageURL) return;
-    if (![cache cachedImageForURL:imageURL]) {
-        [cache imageForURL:imageURL completion:^(__unused UIImage *image) {}];
-    }
-    if (emote.isAnimated && ![cache cachedFramesForURL:imageURL]) {
-        [cache framesForURL:imageURL animated:emote.isAnimated preview:nil
-            completion:^(__unused TPKEmoteAnimatedFrames *frames) {}];
-    }
-}
-
-- (void)_tpk_prewarmPickerViewportImages {
-    TPKEmoteImageCache *warmCache = [TPKEmoteImageCache sharedCache];
-    NSUInteger warmed = 0;
-    if (self.emoteCollectionView.window && !CGRectIsEmpty(self.emoteCollectionView.bounds)) {
-        for (NSIndexPath *ip in self.emoteCollectionView.indexPathsForVisibleItems) {
-            if (warmed >= 40) break;
-            tpk_warmEmoteForPicker(warmCache, [self _emoteForIndexPath:ip]);
-            warmed++;
-        }
-        if (warmed >= 40) return;
-    }
-    if (self.pickerUsesCatalogSections) {
-        for (TPKPickerDisplaySection *section in self.pickerDisplaySections) {
-            if ([self.pickerCollapsedSections[[self _tpk_displaySectionKey:section]] boolValue]) continue;
-            for (TPKEmote *emote in section.items) {
-                if (warmed >= 40) return;
-                tpk_warmEmoteForPicker(warmCache, emote);
-                warmed++;
-            }
-        }
-    } else {
-        for (TPKEmote *emote in self.emotePickerEmotes) {
-            if (warmed >= 40) return;
-            tpk_warmEmoteForPicker(warmCache, emote);
-            warmed++;
-        }
-    }
-}
 
 - (TPKEmote *)_emoteForIndexPath:(NSIndexPath *)ip {
     if (self.pickerUsesCatalogSections) {

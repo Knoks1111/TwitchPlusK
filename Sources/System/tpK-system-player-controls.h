@@ -1,5 +1,5 @@
-#ifndef TPK_SYSTEM_PLAYER_RELOAD_H
-#define TPK_SYSTEM_PLAYER_RELOAD_H
+#ifndef TPK_SYSTEM_PLAYER_CONTROLS_H
+#define TPK_SYSTEM_PLAYER_CONTROLS_H
 
 #import <UIKit/UIKit.h>
 
@@ -9,12 +9,17 @@ BOOL tpk_isReactPlayerControlsContainer(UIView *view);
 
 // Recherche en lecture seule, également utilisée par le diagnostic VAFT.
 id tpk_playerActivePlayerForView(UIView *view);
+UIView *tpk_playerGestureVideoView(UIView *view);
 
 /// Finds the stable view hosting Twitch's current player.
+BOOL tpk_isPlayerTheaterHostView(UIView *view);
 UIView *tpk_playerTheaterHostForView(UIView *view);
 
 /// Shared native button row attached to a React Native player controls overlay.
 UIStackView *tpk_playerReactControlsButtonStack(UIView *view);
+
+void tpk_refreshPlayerOrientationButtons(void);
+UIView *tpk_playerOrientationGeometryView(UIView *host);
 
 /// Whether the player tools are enabled.
 BOOL tpk_playerToolsEnabled(void);

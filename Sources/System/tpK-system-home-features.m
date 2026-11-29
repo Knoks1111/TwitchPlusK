@@ -1,21 +1,23 @@
 #import "System/tpK-system-home-features.h"
-#import "System/tpK-system-tab-visibility.h"
+#import "Core/tpK-core-manager.h"
+#import "Localization/tpK-localization-manager.h"
+#import "System/tpK-system-player-controls.h"
+#import "System/tpK-system-player-gestures.h"
+#import <objc/message.h>
+#import "System/tpK-system-tab-and-launch.h"
 #import "Adblock/tpK-adblock-runtime.h"
 #import "Adblock/tpK-adblock-settings.h"
 #import "Adblock/Proxy/tpK-adblock-data.h"
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
-#import <objc/message.h>
 #import <math.h>
 #import <limits.h>
 #import <os/log.h>
 #include <stdlib.h>
 #include <string.h>
 
-static NSString *const TPKLaunchDestinationKey = @"tpk_launch_destination";
 static NSString *const TPKKeepLiveFeedPlayingKey = @"tpk_keep_live_feed_playing";
 static NSString *const TPKHideFollowedRecapsKey = @"tpk_hide_followed_recaps";
-static TPKLaunchDestination TPKNativeLaunchDestination;
 static void TPKRefreshFollowedRecaps(void);
 
 static NSUserDefaults *TPKHomeFeatureDefaults(void) {
@@ -24,27 +26,9 @@ static NSUserDefaults *TPKHomeFeatureDefaults(void) {
 
 void tpk_registerHomeFeatureDefaults(void) {
     [TPKHomeFeatureDefaults() registerDefaults:@{
-        TPKLaunchDestinationKey: @(TPKLaunchDestinationHomeLive),
         TPKKeepLiveFeedPlayingKey: @YES,
         TPKHideFollowedRecapsKey: @NO,
     }];
-}
-
-TPKLaunchDestination tpk_launchDestination(void) {
-    tpk_registerHomeFeatureDefaults();
-    NSInteger value = [TPKHomeFeatureDefaults() integerForKey:TPKLaunchDestinationKey];
-    if (value <= TPKLaunchDestinationDefault || value > TPKLaunchDestinationProfile) {
-        return TPKLaunchDestinationHomeLive;
-    }
-    return (TPKLaunchDestination)value;
-}
-
-void tpk_setLaunchDestination(TPKLaunchDestination destination) {
-    if (destination <= TPKLaunchDestinationDefault ||
-        destination > TPKLaunchDestinationProfile) {
-        destination = TPKLaunchDestinationHomeLive;
-    }
-    [TPKHomeFeatureDefaults() setInteger:destination forKey:TPKLaunchDestinationKey];
 }
 
 BOOL tpk_keepLiveFeedPlayingEnabled(void) {
@@ -83,26 +67,6 @@ static BOOL TPKHomeExchangeInstanceMethod(Class target, Class source,
     method_exchangeImplementations(concreteOriginal, concreteReplacement);
     return YES;
 }
-
-NSInteger tpk_launchDestinationTab(TPKLaunchDestination destination) {
-    switch (destination) {
-        case TPKLaunchDestinationHomeFollowing:
-        case TPKLaunchDestinationHomeLive:
-        case TPKLaunchDestinationHomeClips:
-            return TPKTabItemHome;
-        case TPKLaunchDestinationBrowseCategories:
-        case TPKLaunchDestinationBrowseLiveChannels:
-            return TPKTabItemExplore;
-        case TPKLaunchDestinationActivity:
-            return TPKTabItemActivity;
-        case TPKLaunchDestinationProfile:
-            return TPKTabItemProfile;
-        case TPKLaunchDestinationDefault:
-            break;
-    }
-    return -1;
-}
-
 
 @interface TPKFollowedRecapState : NSObject
 @property (nonatomic, weak) UIView *shelf;
@@ -222,53 +186,17 @@ static void TPKRefreshFollowedRecaps(void) {
 }
 
 @interface NSObject (TPKHomeFeaturesRuntime)
-- (UIView *)tpk_home_viewWithModuleName:(NSString *)moduleName initialProperties:(NSDictionary *)properties;
-- (void)tpk_home_tabBarViewDidAppear:(BOOL)animated;
-- (void)tpk_home_browseViewDidAppear:(BOOL)animated;
 - (void)tpk_home_recapComponentLayout;
 - (void)tpk_home_recapComponentMoved;
 - (void)tpk_home_recapComponentHidden:(BOOL)hidden;
 - (void)tpk_home_recapScrollLayout;
 - (void)tpk_home_recapOffset:(CGPoint)offset;
 - (void)tpk_home_recapOffset:(CGPoint)offset animated:(BOOL)animated;
-- (void)tpk_home_tabBarViewDidLayoutSubviews;
 - (void)tpk_home_discoveryViewDidLayoutSubviews;
 @end
 
 
 @implementation NSObject (TPKHomeFeaturesRuntime)
-
-- (UIView *)tpk_home_viewWithModuleName:(NSString *)moduleName initialProperties:(NSDictionary *)properties {
-    if (![moduleName isEqualToString:@"TwitchRNDiscoveryFeed"] ||
-        ![properties isKindOfClass:NSDictionary.class]) {
-        return [self tpk_home_viewWithModuleName:moduleName initialProperties:properties];
-    }
-
-    __block NSDictionary *initialProperties = properties;
-    static dispatch_once_t firstHome;
-    dispatch_once(&firstHome, ^{
-        if (![properties[@"isAppLaunchDestination"] isEqual:@YES] ||
-            [properties[@"isFromDeeplink"] isEqual:@YES] ||
-            tpk_tabVisibilityIndexForStockIndex(TPKTabItemHome) == NSNotFound) return;
-        for (NSString *key in @[@"subfeedSlug", @"clipSlug", @"seedClipSlug"]) {
-            id value = properties[key];
-            if ([value isKindOfClass:NSString.class] && [value length]) return;
-        }
-
-        NSString *tab;
-        switch (tpk_launchDestination()) {
-            case TPKLaunchDestinationHomeFollowing: tab = @"following"; break;
-            case TPKLaunchDestinationHomeLive:      tab = @"live"; break;
-            case TPKLaunchDestinationHomeClips:     tab = @"clips"; break;
-            default: return;
-        }
-        // Twitch initialise lui-même la page et ses données avant le premier affichage.
-        NSMutableDictionary *updated = [properties mutableCopy];
-        updated[@"subfeedTab"] = tab;
-        initialProperties = updated;
-    });
-    return [self tpk_home_viewWithModuleName:moduleName initialProperties:initialProperties];
-}
 
 - (void)tpk_home_recapComponentLayout {
     [self tpk_home_recapComponentLayout];
@@ -310,37 +238,6 @@ static void TPKRefreshFollowedRecaps(void) {
     [self tpk_home_recapOffset:TPKRecapAllowedOffset((UIScrollView *)self, offset) animated:animated];
 }
 
-- (void)tpk_home_tabBarViewDidAppear:(BOOL)animated {
-    [self tpk_home_tabBarViewDidAppear:animated];
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSInteger tab = tpk_launchDestinationTab(TPKNativeLaunchDestination);
-        if (tab < 0 || tab == TPKTabItemHome) return;
-        NSUInteger index = tpk_tabVisibilityIndexForStockIndex((NSUInteger)tab);
-        UITabBarController *controller = (UITabBarController *)self;
-        if (index != NSNotFound && index < controller.viewControllers.count)
-            controller.selectedIndex = index;
-    });
-}
-
-- (void)tpk_home_browseViewDidAppear:(BOOL)animated {
-    [self tpk_home_browseViewDidAppear:animated];
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        if (TPKNativeLaunchDestination != TPKLaunchDestinationBrowseCategories &&
-            TPKNativeLaunchDestination != TPKLaunchDestinationBrowseLiveChannels) return;
-        SEL select = NSSelectorFromString(@"selectViewControllerAtIndex:animated:");
-        if ([self respondsToSelector:select])
-            ((void (*)(id, SEL, NSInteger, BOOL))objc_msgSend)(self, select,
-                TPKNativeLaunchDestination == TPKLaunchDestinationBrowseLiveChannels ? 1 : 0, NO);
-    });
-}
-
-- (void)tpk_home_tabBarViewDidLayoutSubviews {
-    [self tpk_home_tabBarViewDidLayoutSubviews];
-    tpk_tabVisibilityApply((UITabBarController *)self);
-}
-
 - (void)tpk_home_discoveryViewDidLayoutSubviews {
     [self tpk_home_discoveryViewDidLayoutSubviews];
 
@@ -349,28 +246,13 @@ static void TPKRefreshFollowedRecaps(void) {
 
 @end
 
-static BOOL TPKTabLayoutHookInstalled = NO;
 static BOOL TPKDiscoveryHookInstalled = NO;
-static BOOL TPKHomeRootHookInstalled = NO;
-static BOOL TPKLaunchTabHookInstalled = NO, TPKBrowseLaunchHookInstalled = NO;
 static BOOL TPKRecapComponentLayoutInstalled, TPKRecapComponentMovedInstalled, TPKRecapComponentHiddenInstalled;
 static BOOL TPKRecapScrollLayoutInstalled, TPKRecapOffsetInstalled, TPKRecapAnimatedOffsetInstalled;
 
 static void TPKTryInstallHomeFeatureHooks(void) {
     @synchronized (NSObject.class) {
-        if (!TPKHomeRootHookInstalled)
-            TPKHomeRootHookInstalled = TPKHomeExchangeInstanceMethod(
-                NSClassFromString(@"RCTRootViewFactory"), NSObject.class,
-                @selector(viewWithModuleName:initialProperties:),
-                @selector(tpk_home_viewWithModuleName:initialProperties:));
-        if (!TPKLaunchTabHookInstalled)
-            TPKLaunchTabHookInstalled = TPKHomeExchangeInstanceMethod(
-                NSClassFromString(@"_TtC6Twitch16TabBarController"), NSObject.class,
-                @selector(viewDidAppear:), @selector(tpk_home_tabBarViewDidAppear:));
-        if (!TPKBrowseLaunchHookInstalled)
-            TPKBrowseLaunchHookInstalled = TPKHomeExchangeInstanceMethod(
-                NSClassFromString(@"_TtC6Twitch20BrowseViewController"), NSObject.class,
-                @selector(viewDidAppear:), @selector(tpk_home_browseViewDidAppear:));
+        tpk_installTabAndLaunchHooks();
         Class component = NSClassFromString(@"RCTViewComponentView");
         Class scroll = NSClassFromString(@"RCTEnhancedScrollView");
         if (!TPKRecapComponentLayoutInstalled)
@@ -391,15 +273,6 @@ static void TPKTryInstallHomeFeatureHooks(void) {
         if (!TPKRecapAnimatedOffsetInstalled)
             TPKRecapAnimatedOffsetInstalled = TPKHomeExchangeInstanceMethod(scroll, NSObject.class,
                 @selector(setContentOffset:animated:), @selector(tpk_home_recapOffset:animated:));
-        if (!TPKTabLayoutHookInstalled) {
-            Class target = NSClassFromString(@"_TtC6Twitch16TabBarController");
-            if (target) {
-                TPKTabLayoutHookInstalled = TPKHomeExchangeInstanceMethod(
-                    target, NSObject.class, @selector(viewDidLayoutSubviews),
-                    @selector(tpk_home_tabBarViewDidLayoutSubviews));
-            }
-        }
-        tpk_installTabVisibilityHooks();
         if (!TPKDiscoveryHookInstalled) {
             Class target = NSClassFromString(@"_TtC6Twitch30DiscoveryFeedTabViewController");
             if (target) {
@@ -505,7 +378,6 @@ void tpk_installHomeFeatureRuntimeHooks(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         tpk_registerHomeFeatureDefaults();
-        TPKNativeLaunchDestination = tpk_launchDestination();
         TPKInstallFeedPreloadHooks();
         TPKTryInstallHomeFeatureHooks();
         for (NSNumber *delay in @[@0.5, @2.0, @5.0, @10.0]) {
@@ -513,5 +385,284 @@ void tpk_installHomeFeatureRuntimeHooks(void) {
                 (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
                 dispatch_get_main_queue(), ^{ TPKTryInstallHomeFeatureHooks(); });
         }
+    });
+}
+
+#pragma mark - Orientation lock
+
+static NSString *const kTPKOrientationLockButtonEnabled = @"tpk_orientation_lock_button_enabled";
+static NSString *const kTPKAutoOrientationLockMode = @"tpk_auto_orientation_lock_mode";
+
+static __weak UIView *s_orientationHost;
+static __weak UIWindowScene *s_lockedScene;
+static __weak UIWindow *s_lockedWindow;
+static UIInterfaceOrientationMask s_lockMask;
+static UIDeviceOrientation s_autoSide;
+static NSUInteger s_autoTicket;
+static BOOL s_autoWaitForPortrait;
+static id s_orientationObserver;
+static BOOL s_orientationSuspended;
+
+static void tpk_refreshAutoOrientation(void);
+
+BOOL tpk_orientationLockButtonEnabled(void) {
+    return [NSUserDefaults.standardUserDefaults boolForKey:kTPKOrientationLockButtonEnabled];
+}
+
+static TPKAutoOrientationLockMode tpk_normalizedAutoOrientationMode(NSInteger mode) {
+    return mode >= TPKAutoOrientationLockModeLandscapeLeft && mode <= TPKAutoOrientationLockModeBothLandscapes
+        ? (TPKAutoOrientationLockMode)mode : TPKAutoOrientationLockModeDisabled;
+}
+
+TPKAutoOrientationLockMode tpk_autoOrientationLockMode(void) {
+    return tpk_normalizedAutoOrientationMode(
+        [NSUserDefaults.standardUserDefaults integerForKey:kTPKAutoOrientationLockMode]);
+}
+
+BOOL tpk_isOrientationLocked(void) {
+    return s_lockMask != 0 && s_lockedScene != nil;
+}
+
+static BOOL tpk_orientationAppIsActive(void) {
+    return !s_orientationSuspended && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
+}
+
+static UIInterfaceOrientationMask tpk_orientationMaskForWindow(UIWindow *window) {
+    UIWindowScene *scene = s_lockedScene;
+    return s_lockMask && scene && window.windowScene == scene && tpk_orientationAppIsActive()
+        ? s_lockMask : 0;
+}
+
+static UIWindow *tpk_orientationLockWindow(void) {
+    UIWindow *window = s_orientationHost.window;
+    return window && window.windowScene == s_lockedScene ? window : s_lockedWindow;
+}
+
+@implementation UIApplication (TPKOrientationLock)
+- (UIInterfaceOrientationMask)tpk_supportedInterfaceOrientationsForWindow:(UIWindow *)window {
+    return tpk_orientationMaskForWindow(window ?: tpk_orientationLockWindow()) ?: [self tpk_supportedInterfaceOrientationsForWindow:window];
+}
+@end
+
+@implementation UIViewController (TPKOrientationLock)
+- (UIInterfaceOrientationMask)tpk_supportedInterfaceOrientations {
+    return tpk_orientationMaskForWindow(self.viewIfLoaded.window) ?: [self tpk_supportedInterfaceOrientations];
+}
+
+- (BOOL)tpk_prefersInterfaceOrientationLocked {
+    return tpk_orientationMaskForWindow(self.viewIfLoaded.window) != 0 || [self tpk_prefersInterfaceOrientationLocked];
+}
+@end
+
+static void tpk_installOrientationHooks(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        tpk_swizzle(UIApplication.class, UIApplication.class,
+            @selector(supportedInterfaceOrientationsForWindow:), @selector(tpk_supportedInterfaceOrientationsForWindow:));
+        tpk_swizzle(UIViewController.class, UIViewController.class,
+            @selector(supportedInterfaceOrientations), @selector(tpk_supportedInterfaceOrientations));
+        if ([UIViewController instancesRespondToSelector:@selector(prefersInterfaceOrientationLocked)])
+            tpk_swizzle(UIViewController.class, UIViewController.class,
+                @selector(prefersInterfaceOrientationLocked), @selector(tpk_prefersInterfaceOrientationLocked));
+    });
+}
+
+static void tpk_refreshOrientationController(UIViewController *controller) API_AVAILABLE(ios(16.0)) {
+    [controller setNeedsUpdateOfSupportedInterfaceOrientations];
+    SEL selector = NSSelectorFromString(@"setNeedsUpdateOfPrefersInterfaceOrientationLocked");
+    if ([controller respondsToSelector:selector])
+        ((void (*)(id, SEL))objc_msgSend)(controller, selector);
+}
+
+static void tpk_applyOrientation(UIWindow *window, UIInterfaceOrientation target) {
+    UIWindowScene *scene = window.windowScene;
+    if (!scene || !tpk_orientationAppIsActive()) return;
+
+    if (@available(iOS 16.0, *)) {
+        UIViewController *root = window.rootViewController;
+        UIViewController *visible = root;
+        while (visible.presentedViewController.viewIfLoaded.window == window)
+            visible = visible.presentedViewController;
+        tpk_refreshOrientationController(root);
+        if (visible != root) tpk_refreshOrientationController(visible);
+        if (!s_lockMask || (target != UIInterfaceOrientationUnknown && scene.interfaceOrientation != target)) {
+            UIInterfaceOrientationMask mask = s_lockMask;
+            if (!mask) {
+                mask = [UIApplication.sharedApplication supportedInterfaceOrientationsForWindow:window];
+                if (visible) mask &= visible.supportedInterfaceOrientations;
+                if (target != UIInterfaceOrientationUnknown && (mask & (1UL << target))) mask = 1UL << target;
+            }
+            if (!mask) return;
+            UIWindowSceneGeometryPreferencesIOS *preferences = [[UIWindowSceneGeometryPreferencesIOS alloc]
+                initWithInterfaceOrientations:mask];
+            [scene requestGeometryUpdateWithPreferences:preferences errorHandler:nil];
+        }
+    } else {
+        SEL setOrientation = NSSelectorFromString(@"setStatusBarOrientation:animated:");
+        UIApplication *app = UIApplication.sharedApplication;
+        if (target != UIInterfaceOrientationUnknown && scene.interfaceOrientation != target &&
+            [app respondsToSelector:setOrientation])
+            ((void (*)(id, SEL, UIInterfaceOrientation, BOOL))objc_msgSend)(app, setOrientation, target, NO);
+        [UIViewController attemptRotationToDeviceOrientation];
+    }
+}
+
+static void tpk_setOrientationLock(UIWindow *window, UIInterfaceOrientation target, BOOL feedback) {
+    s_autoTicket++;
+    if (target != UIInterfaceOrientationUnknown) {
+        tpk_installOrientationHooks();
+        s_autoWaitForPortrait = NO;
+        s_lockedScene = window.windowScene;
+        s_lockedWindow = window;
+        s_lockMask = 1UL << target;
+    } else {
+        s_autoWaitForPortrait = feedback && (s_lockMask & UIInterfaceOrientationMaskLandscape) != 0;
+        s_lockMask = 0;
+        s_lockedScene = nil;
+        s_lockedWindow = nil;
+        s_autoSide = UIDevice.currentDevice.orientation;
+    }
+    tpk_applyOrientation(window, target);
+    tpk_refreshPlayerOrientationButtons();
+    tpk_refreshAutoOrientation();
+
+    if (feedback) {
+        BOOL locked = tpk_isOrientationLocked();
+        UIView *geometry = tpk_playerOrientationGeometryView(s_orientationHost);
+        UIColor *tint = locked ? [UIColor colorWithRed:0.55 green:0.25 blue:0.95 alpha:1] : UIColor.whiteColor;
+        if (geometry) tpk_showPlayerGestureOverlayWithTint(geometry,
+            locked ? L(@"lock_locked") : L(@"lock_unlocked"),
+            locked ? @"lock.rotation" : @"lock.rotation.open", tint);
+    }
+}
+
+static BOOL tpk_autoOrientationEligible(void) {
+    UIWindow *window = s_orientationHost.window;
+    return window && !window.hidden && tpk_orientationAppIsActive() && !tpk_isOrientationLocked() &&
+        tpk_orientationLockButtonEnabled() && tpk_autoOrientationLockMode() != TPKAutoOrientationLockModeDisabled;
+}
+
+static UIInterfaceOrientation tpk_autoOrientationTarget(UIDeviceOrientation side) {
+    TPKAutoOrientationLockMode mode = tpk_autoOrientationLockMode();
+    if (side == UIDeviceOrientationLandscapeLeft &&
+        (mode == TPKAutoOrientationLockModeLandscapeLeft || mode == TPKAutoOrientationLockModeBothLandscapes))
+        return UIInterfaceOrientationLandscapeRight;
+    if (side == UIDeviceOrientationLandscapeRight &&
+        (mode == TPKAutoOrientationLockModeLandscapeRight || mode == TPKAutoOrientationLockModeBothLandscapes))
+        return UIInterfaceOrientationLandscapeLeft;
+    return UIInterfaceOrientationUnknown;
+}
+
+static void tpk_checkAutoOrientation(BOOL deviceChanged) {
+    if (!tpk_autoOrientationEligible()) return;
+    UIDeviceOrientation side = UIDevice.currentDevice.orientation;
+    if (s_autoWaitForPortrait) {
+        if (!deviceChanged || !UIDeviceOrientationIsPortrait(side)) return;
+        s_autoWaitForPortrait = NO;
+        s_autoSide = side;
+        UIInterfaceOrientation target = side == UIDeviceOrientationPortraitUpsideDown
+            ? UIInterfaceOrientationPortraitUpsideDown : UIInterfaceOrientationPortrait;
+        tpk_applyOrientation(s_orientationHost.window, target);
+        return;
+    }
+    if (!UIDeviceOrientationIsLandscape(side) && !UIDeviceOrientationIsPortrait(side)) return;
+    if (side == s_autoSide) return;
+    s_autoSide = side;
+    NSUInteger ticket = ++s_autoTicket;
+    UIInterfaceOrientation target = tpk_autoOrientationTarget(side);
+    if (target == UIInterfaceOrientationUnknown) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (ticket == s_autoTicket && UIDevice.currentDevice.orientation == side &&
+            tpk_autoOrientationEligible() && tpk_autoOrientationTarget(side) == target)
+            tpk_setOrientationLock(s_orientationHost.window, target, YES);
+    });
+}
+
+static void tpk_refreshAutoOrientation(void) {
+    BOOL observe = tpk_autoOrientationEligible();
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    if (observe && !s_orientationObserver) {
+        [UIDevice.currentDevice beginGeneratingDeviceOrientationNotifications];
+        s_orientationObserver = [center addObserverForName:UIDeviceOrientationDidChangeNotification
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+                tpk_checkAutoOrientation(YES);
+            }];
+        tpk_checkAutoOrientation(NO);
+    } else if (!observe && s_orientationObserver) {
+        [center removeObserver:s_orientationObserver];
+        s_orientationObserver = nil;
+        [UIDevice.currentDevice endGeneratingDeviceOrientationNotifications];
+        s_autoTicket++;
+    }
+}
+
+void tpk_trackPlayerHostViewLifecycle(UIView *view) {
+    if (view.window && !view.window.hidden && tpk_isPlayerTheaterHostView(view)) {
+        if (view == s_orientationHost) return;
+        s_orientationHost = view;
+    } else if (view == s_orientationHost && !view.window) {
+        s_orientationHost = nil;
+    } else {
+        return;
+    }
+    s_autoSide = UIDeviceOrientationUnknown;
+    s_autoTicket++;
+    tpk_refreshAutoOrientation();
+    tpk_checkAutoOrientation(NO);
+}
+
+void tpk_togglePlayerOrientationLock(UIView *sender) {
+    UIWindow *window = sender.window;
+    if (!window.windowScene || !tpk_orientationLockButtonEnabled()) return;
+    if (tpk_isOrientationLocked()) {
+        tpk_setOrientationLock(tpk_orientationLockWindow(), UIInterfaceOrientationUnknown, YES);
+    } else {
+        UIInterfaceOrientation orientation = window.windowScene.interfaceOrientation;
+        tpk_setOrientationLock(window, orientation ?: UIInterfaceOrientationPortrait, YES);
+    }
+}
+
+void tpk_setOrientationLockButtonEnabled(BOOL enabled) {
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:kTPKOrientationLockButtonEnabled];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        tpk_swizzle_orientation_lock();
+        if (!tpk_orientationLockButtonEnabled() && s_lockMask) {
+            tpk_setOrientationLock(tpk_orientationLockWindow(), UIInterfaceOrientationUnknown, NO);
+        } else {
+            tpk_refreshPlayerOrientationButtons();
+            tpk_refreshAutoOrientation();
+        }
+    });
+}
+
+void tpk_setAutoOrientationLockMode(TPKAutoOrientationLockMode mode) {
+    [NSUserDefaults.standardUserDefaults setInteger:tpk_normalizedAutoOrientationMode(mode)
+                                             forKey:kTPKAutoOrientationLockMode];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        s_autoTicket++;
+        s_autoWaitForPortrait = NO;
+        s_autoSide = UIDeviceOrientationUnknown;
+        tpk_refreshAutoOrientation();
+        tpk_checkAutoOrientation(NO);
+    });
+}
+
+void tpk_swizzle_orientation_lock(void) {
+    if (!tpk_orientationLockButtonEnabled()) return;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+        NSOperationQueue *queue = NSOperationQueue.mainQueue;
+        [center addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:queue
+            usingBlock:^(__unused NSNotification *note) {
+                s_orientationSuspended = YES;
+                tpk_refreshAutoOrientation();
+            }];
+        [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:queue
+            usingBlock:^(__unused NSNotification *note) {
+                s_orientationSuspended = NO;
+                tpk_refreshAutoOrientation();
+                if (tpk_isOrientationLocked()) tpk_applyOrientation(tpk_orientationLockWindow(), UIInterfaceOrientationUnknown);
+            }];
     });
 }

@@ -38,5 +38,8 @@ NSURLRequest *TPKChatEmotesImageRequest(NSURLRequest *request) {
     NSURL *image = text ? [NSURL URLWithString:text] : nil;
     if (!TPKEmoteImageProviderURL(image)) return request;
     // Do not forward Twitch cookies or authorization headers to provider CDNs.
-    return [NSURLRequest requestWithURL:image cachePolicy:request.cachePolicy timeoutInterval:request.timeoutInterval];
+    NSMutableURLRequest *rewritten = [NSMutableURLRequest requestWithURL:image
+        cachePolicy:request.cachePolicy timeoutInterval:request.timeoutInterval];
+    TPKMarkChatEmoteImageRequest(rewritten);
+    return rewritten;
 }

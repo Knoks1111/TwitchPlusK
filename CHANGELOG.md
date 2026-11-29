@@ -2,6 +2,38 @@
 
 This file keeps the cumulative release history of TwitchPlusK, with the newest release listed first.
 
+## [2.0.5] (Twitch 32.0) - 2026-11-26
+
+### Added
+
+- Added an optional native Liquid Glass mode on iOS 26 and later, available in Tab Bar & Launch settings.
+
+- Added individual controls for hiding chat banners, including pinned messages, Hype Trains, predictions, polls, subscription goals, and Drops.
+
+### Changed
+
+- Refined settings visual with rounder sections, wider switches, and an updated back button when Liquid Glass is off.
+
+- Reworked Channel Points Auto Claim to react to Twitch’s bonus events.
+
+- Simplified channel detection and reduced unnecessary work when opening streams.
+
+- Rebuilt player controls, playback gestures, and rotation lock with simpler player detection and fewer view scans.
+
+- Improved emote diagnostics with logs for catalog loading failures and dedicated Emote Proxy logs for images in native chat.
+
+### Fixes
+
+- Fixed slow loading of badges, emotes, and icons when joining a stream by registering AdBlock defaults only once per launch.
+
+- Fixed a potential crash when opening the emote picker while subscription goals were hidden.
+
+- Fixed the black gap behind the Liquid Glass tab bar on the React Native Home feed.
+
+- Fixed channel detection when opening a React Native live stream from Search.
+
+- Fixed the video stats panel disappearing when player controls auto-hide.
+
 ## [2.0.4] (Twitch 32.0) - 2026-11-17
 
 The custom chat has been completely removed in favor of Twitch's native chat, with TwitchPlusK features integrated directly for a cleaner, more efficient experience. 7TV, BTTV, and FFZ emotes, the emote picker, first-time chatter highlighting, deleted-message display, and customizable event backgrounds alongside Twitch's built-in chat features.

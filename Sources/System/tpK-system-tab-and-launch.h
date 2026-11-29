@@ -14,7 +14,27 @@ typedef NS_ENUM(NSInteger, TPKTabItem) {
 
 #define TPK_TAB_ITEM_COUNT 5
 
+typedef NS_ENUM(NSInteger, TPKLaunchDestination) {
+    TPKLaunchDestinationDefault = 0,
+    TPKLaunchDestinationHomeFollowing,
+    TPKLaunchDestinationHomeLive,
+    TPKLaunchDestinationHomeClips,
+    TPKLaunchDestinationBrowseCategories,
+    TPKLaunchDestinationBrowseLiveChannels,
+    TPKLaunchDestinationActivity,
+    TPKLaunchDestinationProfile,
+};
+
 void tpk_registerTabVisibilityDefaults(void);
+
+TPKLaunchDestination tpk_launchDestination(void);
+void tpk_setLaunchDestination(TPKLaunchDestination destination);
+NSInteger tpk_launchDestinationTab(TPKLaunchDestination destination);
+
+BOOL tpk_tabLiquidGlassAvailable(void);
+BOOL tpk_tabLiquidGlassEnabled(void);
+void tpk_setTabLiquidGlassEnabled(BOOL enabled);
+void tpk_applyTabLiquidGlassAtLaunch(void);
 
 // YES = masqué.
 BOOL tpk_tabItemHidden(TPKTabItem item);
@@ -26,8 +46,7 @@ void tpk_setTabItemOrder(NSArray<NSNumber *> *order);
 
 void tpk_tabVisibilityApply(UITabBarController *controller);
 
-// Filtre les listes posées par Twitch.
-void tpk_installTabVisibilityHooks(void);
+void tpk_installTabAndLaunchHooks(void);
 
 // Applique maintenant (barre sous écrans présentés).
 void tpk_tabVisibilityApplyNow(void);

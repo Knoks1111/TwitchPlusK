@@ -1,0 +1,302 @@
+#import "System/tpK-system-chat-highlights.h"
+#import "System/tpK-system-autoclaim.h"
+#import "Core/tpK-core-manager.h"
+#import <objc/runtime.h>
+
+static NSString *const kHighlightKeys[] = {
+    [TPKChatHighlightPinned] = @"tpk_hide_chat_pinned",
+    [TPKChatHighlightHypeTrain] = @"tpk_hide_chat_hype_train",
+    [TPKChatHighlightPrediction] = @"tpk_hide_chat_prediction",
+    [TPKChatHighlightPoll] = @"tpk_hide_chat_poll",
+    [TPKChatHighlightGoal] = @"tpk_hide_chat_goal",
+    [TPKChatHighlightDrops] = @"tpk_hide_chat_drops",
+};
+
+static const struct {
+    __unsafe_unretained NSString *name;
+    TPKChatHighlight option;
+} kHighlightOperations[] = {
+    {@"GetPinnedChat", TPKChatHighlightPinned},
+    {@"GetOngoingHypeTrain", TPKChatHighlightHypeTrain},
+    {@"GetActivePrediction", TPKChatHighlightPrediction},
+    {@"GetViewablePoll", TPKChatHighlightPoll},
+    {@"GetActiveGoals", TPKChatHighlightGoal},
+    {@"CommunityChallengeGoals", TPKChatHighlightGoal},
+    {@"ChannelDropsCampaigns", TPKChatHighlightDrops},
+    {@"DropChannelCampaignsProgress", TPKChatHighlightDrops},
+};
+static const NSUInteger kHighlightOperationCount = sizeof(kHighlightOperations) / sizeof(kHighlightOperations[0]);
+
+BOOL TPKChatHighlightSetting(TPKChatHighlight option) {
+    return [NSUserDefaults.standardUserDefaults boolForKey:kHighlightKeys[option]];
+}
+
+void TPKSetChatHighlightSetting(TPKChatHighlight option, BOOL enabled) {
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:kHighlightKeys[option]];
+}
+
+static TPKChatHighlight TPKHighlightForOperation(id operation) {
+    if (![operation isKindOfClass:NSString.class]) return TPKChatHighlightCount;
+    for (NSUInteger index = 0; index < kHighlightOperationCount; index++)
+        if ([operation isEqualToString:kHighlightOperations[index].name]) return kHighlightOperations[index].option;
+    return TPKChatHighlightCount;
+}
+
+static BOOL TPKHighlightOperationHidden(id operation) {
+    TPKChatHighlight option = TPKHighlightForOperation(operation);
+    return option != TPKChatHighlightCount && TPKChatHighlightSetting(option);
+}
+
+BOOL TPKShouldHideHypeTrainFrame(NSString *frame) {
+    if (![frame hasPrefix:@"{"] ||
+        (![frame containsString:@"hype-train"] && ![frame containsString:@"hype_train"]) ||
+        !TPKChatHighlightSetting(TPKChatHighlightHypeTrain)) return NO;
+    id json = [NSJSONSerialization JSONObjectWithData:[frame dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    if (![json isKindOfClass:NSDictionary.class]) return NO;
+    id notification = json[@"notification"];
+    if (![notification isKindOfClass:NSDictionary.class] || ![@"pubsub" isEqual:notification[@"type"]]) return NO;
+    id payload = notification[@"pubsub"];
+    return [payload isKindOfClass:NSString.class] &&
+        ([payload containsString:@"\"hype-train\""] || [payload containsString:@"\"hype_train\""] ||
+         [payload containsString:@"\"hype-train-events-v2."] || [payload containsString:@"\"hype-train-"] ||
+         [payload containsString:@"\"hype_train_"]);
+}
+
+static NSArray *TPKHighlightOperations(NSURLRequest *request) {
+    if (![request.URL.host.lowercaseString isEqualToString:@"gql.twitch.tv"] ||
+        ![request.URL.path isEqualToString:@"/gql"] || !request.HTTPBody.length) return nil;
+    NSUInteger enabled = 0;
+    for (TPKChatHighlight option = 0; option < TPKChatHighlightCount; option++)
+        if (TPKChatHighlightSetting(option)) enabled |= 1u << option;
+    if (!enabled) return nil;
+    static NSArray<NSData *> *operationNames;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableArray *needles = [NSMutableArray arrayWithCapacity:kHighlightOperationCount];
+        for (NSUInteger index = 0; index < kHighlightOperationCount; index++) {
+            NSString *name = kHighlightOperations[index].name;
+            [needles addObject:[[NSString stringWithFormat:@"\"%@\"", name] dataUsingEncoding:NSUTF8StringEncoding]];
+        }
+        operationNames = needles.copy;
+    });
+    NSData *body = request.HTTPBody;
+    BOOL matches = NO;
+    for (NSUInteger index = 0; index < kHighlightOperationCount; index++) {
+        if (!(enabled & (1u << kHighlightOperations[index].option))) continue;
+        NSData *name = operationNames[index];
+        if ([body rangeOfData:name options:0 range:NSMakeRange(0, body.length)].location == NSNotFound) continue;
+        matches = YES;
+        break;
+    }
+    if (!matches) return nil;
+    id json = [NSJSONSerialization JSONObjectWithData:body options:0 error:nil];
+    if ([json isKindOfClass:NSArray.class]) return json;
+    return [json isKindOfClass:NSDictionary.class] ? @[json] : nil;
+}
+
+static NSString *TPKHighlightOperationName(id object, NSString *key) {
+    if (![object isKindOfClass:NSDictionary.class]) return nil;
+    id name = object[key];
+    return [name isKindOfClass:NSString.class] ? name : nil;
+}
+
+static NSMutableDictionary *TPKHighlightObject(id object) {
+    return [object isKindOfClass:NSMutableDictionary.class] ? object : nil;
+}
+
+static BOOL TPKEmptyHighlightList(NSMutableDictionary *object, NSString *key) {
+    id list = object[key];
+    if (![list isKindOfClass:NSArray.class] || ![list count]) return NO;
+    object[key] = @[];
+    return YES;
+}
+
+static BOOL TPKNullHighlight(NSMutableDictionary *object, NSString *key) {
+    if (!TPKHighlightObject(object[key])) return NO;
+    object[key] = NSNull.null;
+    return YES;
+}
+
+static BOOL TPKHideHighlight(NSMutableDictionary *data, TPKChatHighlight option) {
+    NSMutableDictionary *user = TPKHighlightObject(data[@"user"]);
+    NSMutableDictionary *userChannel = TPKHighlightObject(user[@"channel"]);
+    NSMutableDictionary *channel = TPKHighlightObject(data[@"channel"]);
+    switch (option) {
+        case TPKChatHighlightPinned:
+            return TPKEmptyHighlightList(TPKHighlightObject(channel[@"pinnedChatMessages"]), @"edges");
+        case TPKChatHighlightHypeTrain:
+            return TPKNullHighlight(TPKHighlightObject(userChannel[@"hypeTrain"]), @"execution");
+        case TPKChatHighlightPrediction: {
+            BOOL changed = TPKEmptyHighlightList(userChannel, @"activePredictionEvents");
+            changed |= TPKEmptyHighlightList(userChannel, @"lockedPredictionEvents");
+            changed |= TPKEmptyHighlightList(TPKHighlightObject(userChannel[@"resolvedPredictionEvents"]), @"edges");
+            return changed;
+        }
+        case TPKChatHighlightPoll:
+            return TPKNullHighlight(user, @"viewablePoll");
+        case TPKChatHighlightGoal: {
+            BOOL changed = TPKEmptyHighlightList(TPKHighlightObject(userChannel[@"goals"]), @"edges");
+            changed |= TPKEmptyHighlightList(TPKHighlightObject(channel[@"communityPointsSettings"]), @"goals");
+            return changed;
+        }
+        default:
+            return NO;
+    }
+}
+
+static BOOL TPKDismissDropsBanners(NSMutableDictionary *data, NSString *operation) {
+    NSString *field = [operation isEqualToString:@"ChannelDropsCampaigns"]
+        ? @"channelDropCampaigns" : @"channelDropCampaignsProgress";
+    id campaigns = data[field];
+    if (![campaigns isKindOfClass:NSArray.class]) return NO;
+
+    BOOL changed = NO;
+    for (id campaign in campaigns) {
+        if (![campaign isKindOfClass:NSMutableDictionary.class]) continue;
+        id dismissed = campaign[@"hasViewerDismissedHighlight"];
+        if (![dismissed isKindOfClass:NSNumber.class] || [dismissed boolValue]) continue;
+        campaign[@"hasViewerDismissedHighlight"] = @YES;
+        changed = YES;
+    }
+    return changed;
+}
+
+static NSData *TPKFilterHighlights(NSData *bytes, NSArray *operations) {
+    id json = [NSJSONSerialization JSONObjectWithData:bytes options:NSJSONReadingMutableContainers error:nil];
+    NSArray *results = [json isKindOfClass:NSArray.class] ? json : (json ? @[json] : @[]);
+    BOOL changed = NO;
+    for (NSUInteger index = 0; index < results.count; index++) {
+        id result = results[index];
+        if (![result isKindOfClass:NSDictionary.class]) continue;
+        NSString *operation = TPKHighlightOperationName(result[@"extensions"], @"operationName");
+        if (!operation.length && results.count == operations.count)
+            operation = TPKHighlightOperationName(operations[index], @"operationName");
+        TPKChatHighlight option = TPKHighlightForOperation(operation);
+        if (option == TPKChatHighlightCount || !TPKChatHighlightSetting(option)) continue;
+        id data = result[@"data"];
+        if (![data isKindOfClass:NSMutableDictionary.class]) continue;
+        if (option == TPKChatHighlightDrops) changed |= TPKDismissDropsBanners(data, operation);
+        else changed |= TPKHideHighlight(data, option);
+    }
+    return changed ? ([NSJSONSerialization dataWithJSONObject:json options:0 error:nil] ?: bytes) : bytes;
+}
+
+@interface TPKHighlightResponse : NSObject
+@property(nonatomic, strong) NSArray *operations;
+@property(nonatomic, strong) NSMutableData *bytes;
+@end
+@implementation TPKHighlightResponse
+@end
+
+static char kHighlightResponseKey;
+static char kHighlightGoalHiddenKey;
+static const NSUInteger kHighlightResponseLimit = 2 * 1024 * 1024;
+
+@implementation NSObject (TPKChatHighlightHooks)
+- (void)tpk_highlightSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
+    TPKAutoClaimReceiveData(task, data);
+    id state = objc_getAssociatedObject(task, &kHighlightResponseKey);
+    if (!state) {
+        state = NSNull.null;
+        NSArray *operations = TPKHighlightOperations(task.originalRequest);
+        for (id operation in operations) {
+            if (!TPKHighlightOperationHidden(TPKHighlightOperationName(operation, @"operationName"))) continue;
+            TPKHighlightResponse *response = [TPKHighlightResponse new];
+            response.operations = operations;
+            response.bytes = [NSMutableData data];
+            state = response;
+            break;
+        }
+        objc_setAssociatedObject(task, &kHighlightResponseKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (state != NSNull.null) {
+        TPKHighlightResponse *response = state;
+        if (data.length <= kHighlightResponseLimit - response.bytes.length) {
+            [response.bytes appendData:data];
+            return;
+        }
+        objc_setAssociatedObject(task, &kHighlightResponseKey, NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [self tpk_highlightSession:session dataTask:task didReceiveData:response.bytes];
+    }
+    [self tpk_highlightSession:session dataTask:task didReceiveData:data];
+}
+
+- (void)tpk_highlightSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    TPKAutoClaimCompleteTask(task, error);
+    id state = objc_getAssociatedObject(task, &kHighlightResponseKey);
+    objc_setAssociatedObject(task, &kHighlightResponseKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if ([state isKindOfClass:TPKHighlightResponse.class]) {
+        TPKHighlightResponse *response = state;
+        NSData *data = response.bytes;
+        NSInteger status = [task.response isKindOfClass:NSHTTPURLResponse.class] ?
+            ((NSHTTPURLResponse *)task.response).statusCode : 0;
+        if (data.length && !error && status >= 200 && status < 300)
+            data = TPKFilterHighlights(data, response.operations);
+        if (data.length)
+            [self tpk_highlightSession:session dataTask:(NSURLSessionDataTask *)task didReceiveData:data];
+    }
+    [self tpk_highlightSession:session task:task didCompleteWithError:error];
+}
+
+- (void)tpk_highlightSetIdentifier:(NSString *)identifier {
+    [self tpk_highlightSetIdentifier:identifier];
+    UIView *view = (UIView *)self;
+    BOOL isGoal = [identifier hasPrefix:@"highlight-creator-goal"] ||
+                  [identifier hasPrefix:@"chat-sub-goal"] ||
+                  [identifier hasPrefix:@"creator-goal"] ||
+                  [identifier isEqualToString:@"community-goal-progress"];
+    NSNumber *previousHidden = objc_getAssociatedObject(view, &kHighlightGoalHiddenKey);
+    if (!isGoal || !TPKChatHighlightSetting(TPKChatHighlightGoal)) {
+        if (previousHidden) {
+            view.hidden = previousHidden.boolValue;
+            objc_setAssociatedObject(view, &kHighlightGoalHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+
+    __weak UIView *weakView = view;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *goal = weakView;
+        if (![goal.accessibilityIdentifier isEqualToString:identifier] ||
+            !TPKChatHighlightSetting(TPKChatHighlightGoal)) return;
+        // Keep Fabric's child indices intact during unmount.
+        if (!objc_getAssociatedObject(goal, &kHighlightGoalHiddenKey)) {
+            objc_setAssociatedObject(goal, &kHighlightGoalHiddenKey, @(goal.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        goal.hidden = YES;
+    });
+}
+@end
+
+static BOOL TPKInstallHighlightHook(Class cls, SEL original, SEL replacement) {
+    Method method = class_getInstanceMethod(cls, original);
+    if (!method) return NO;
+    class_addMethod(cls, original, method_getImplementation(method), method_getTypeEncoding(method));
+    tpk_swizzle(cls, NSObject.class, original, replacement);
+    return YES;
+}
+
+void TPKChatHighlightsSetup(void) {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSString *legacyKey = @"tpk_hide_chat_highlights";
+    if ([defaults objectForKey:legacyKey]) {
+        BOOL wasEnabled = [defaults boolForKey:legacyKey];
+        for (TPKChatHighlight option = 0; option < TPKChatHighlightCount; option++) {
+            NSString *key = kHighlightKeys[option];
+            BOOL wasSelected = ![defaults objectForKey:key] || [defaults boolForKey:key];
+            TPKSetChatHighlightSetting(option, wasEnabled && wasSelected);
+        }
+        [defaults removeObjectForKey:legacyKey];
+    }
+    static BOOL networkInstalled, viewInstalled;
+    Class transport = NSClassFromString(@"RCTHTTPRequestHandler");
+    SEL receive = @selector(URLSession:dataTask:didReceiveData:);
+    SEL complete = @selector(URLSession:task:didCompleteWithError:);
+    if (!networkInstalled && class_getInstanceMethod(transport, receive) && class_getInstanceMethod(transport, complete)) {
+        TPKInstallHighlightHook(transport, receive, @selector(tpk_highlightSession:dataTask:didReceiveData:));
+        networkInstalled = TPKInstallHighlightHook(transport, complete, @selector(tpk_highlightSession:task:didCompleteWithError:));
+    }
+    if (!viewInstalled)
+        viewInstalled = TPKInstallHighlightHook(NSClassFromString(@"RCTViewComponentView"),
+            @selector(setAccessibilityIdentifier:), @selector(tpk_highlightSetIdentifier:));
+}

@@ -29,13 +29,9 @@ void tpk_setPlayerGesturesSensitivity(CGFloat sensitivity);
 NSInteger tpk_playerGesturesDeadZone(void);
 void tpk_setPlayerGesturesDeadZone(NSInteger deadZone);
 
-// Called from UIView.didMoveToWindow.
-void tpk_handlePlayerGesturesViewLifecycle(UIView *view);
+void tpk_notePlayerGestureWindow(UIWindow *window);
 
 // Shows the shared player HUD.
-void tpk_showPlayerGestureOverlay(UIView *geometryView,
-                                   NSString *text,
-                                   NSString *iconName);
 void tpk_showPlayerGestureOverlayWithTint(UIView *geometryView,
                                            NSString *text,
                                            NSString *iconName,

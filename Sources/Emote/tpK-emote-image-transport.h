@@ -3,6 +3,7 @@
 FOUNDATION_EXPORT void TPKEmoteImageTransportSetup(void);
 FOUNDATION_EXPORT NSURLSession *TPKEmoteImageSession(void);
 FOUNDATION_EXPORT BOOL TPKEmoteImageProviderURL(NSURL *url);
+FOUNDATION_EXPORT void TPKMarkChatEmoteImageRequest(NSMutableURLRequest *request);
 FOUNDATION_EXPORT void TPKEmoteImageTransportClear(void);
 
 FOUNDATION_EXPORT NSString *const TPKEmoteCacheCountDidChangeNotification;

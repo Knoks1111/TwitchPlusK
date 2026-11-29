@@ -4,8 +4,11 @@
 
 FOUNDATION_EXPORT UIColor *TPKAccent(void);
 
+@interface TPKGroupedSettingsController : UITableViewController
+@end
+
 // Main settings page.
-@interface TPKSettingsController : UITableViewController
+@interface TPKSettingsController : TPKGroupedSettingsController
 
 // YES when presented modally; controls the navigation-bar close button.
 @property (nonatomic, assign) BOOL openedAsModal;
@@ -16,9 +19,9 @@ FOUNDATION_EXPORT UIColor *TPKAccent(void);
 @end
 
 // Settings pages.
-@interface TPKAppearancePageController : UITableViewController @end  // Apparence
-@interface TPKContentPageController    : UITableViewController @end  // Contenu
-@interface TPKTabBarSettingsController : UITableViewController @end  // Onglets + écran de lancement
-@interface TPKAdblockPageController    : UITableViewController @end  // Adblock vidéo + proxy
-@interface TPKAdvancedPageController   : UITableViewController @end  // Avancé
-@interface TPKFavoritesListController  : UITableViewController @end
+@interface TPKAppearancePageController : TPKGroupedSettingsController @end  // Apparence
+@interface TPKContentPageController    : TPKGroupedSettingsController @end  // Contenu
+@interface TPKTabBarSettingsController : TPKGroupedSettingsController @end  // Onglets + écran de lancement
+@interface TPKAdblockPageController    : TPKGroupedSettingsController @end  // Adblock vidéo + proxy
+@interface TPKAdvancedPageController   : TPKGroupedSettingsController @end  // Avancé
+@interface TPKFavoritesListController  : TPKGroupedSettingsController @end

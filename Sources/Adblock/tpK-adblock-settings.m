@@ -19,18 +19,16 @@ static NSUserDefaults *TPKAdblockDefaults(void) {
 static NSString *TPKAdblockBuiltinProxyAddress(void);
 
 void TPKAdblockRegisterDefaults(void) {
-    // Toggle maître : OFF par défaut (décision validée). Aucune migration :
-    // les anciens utilisateurs qui reposaient sur l'ancien default implicite
-    // ON sans jamais écrire la clé passent OFF après mise à jour (accepté).
-    // Défaut : eu.luminous.dev (built-in = dernier recours).
-    [TPKAdblockDefaults() registerDefaults:@{
-        TPKAdblockEnabledKey: @NO,
-        TPKAdblockProxyEnabledKey: @YES,
-        TPKAdblockCustomProxyEnabledKey: @NO,
-        TPKAdblockDefaultProxyKey: @"https://eu.luminous.dev",
-        // Même valeur par défaut que TwitchAdBlock v0.1.13.
-        TPKAdblockHideAdFreeButtonKey: @YES,
-    }];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        [TPKAdblockDefaults() registerDefaults:@{
+            TPKAdblockEnabledKey: @NO,
+            TPKAdblockProxyEnabledKey: @YES,
+            TPKAdblockCustomProxyEnabledKey: @NO,
+            TPKAdblockDefaultProxyKey: @"https://eu.luminous.dev",
+            TPKAdblockHideAdFreeButtonKey: @YES,
+        }];
+    });
 }
 
 // ── Snapshots runtime ────────────────────────────────────────────────────────

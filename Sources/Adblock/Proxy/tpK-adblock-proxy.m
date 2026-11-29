@@ -2,7 +2,6 @@
 #import "Adblock/Proxy/tpK-adblock-data.h"
 #import "Adblock/Combo/tpK-adblock-combo.h"
 #import "Adblock/tpK-adblock-settings.h"
-#import "Core/tpK-channel-resolver.h"
 #import <AVFoundation/AVFoundation.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -128,17 +127,6 @@ BOOL TPKAdblockIsPlaylistHost(NSString *host) {
 
 BOOL TPKAdblockIsMasterPlaylistHost(NSString *host) {
     return [host isEqualToString:@"usher.ttvnw.net"];
-}
-
-static NSString *TPKAdblockChannelLoginFromUsherURL(NSURL *URL) {
-    if (!TPKAdblockIsMasterPlaylistHost(URL.host)) return nil;
-    NSArray<NSString *> *parts = URL.path.pathComponents;
-    if ([parts containsObject:@"vod"]) return nil;
-    NSUInteger hls = [parts indexOfObject:@"hls"];
-    if (hls == NSNotFound || hls + 1 >= parts.count) return nil;
-    NSString *login = [parts[hls + 1].stringByDeletingPathExtension
-        stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    return login.length ? login : nil;
 }
 
 static BOOL TPKAdblockIsActivelyCasting(void) {
@@ -406,9 +394,6 @@ NSURLRequest *TPKAdblockPrepareRequest(NSURLRequest *request, BOOL *blocked) {
         if ([sniffHost isEqualToString:@"gql.twitch.tv"]) {
             NSString *authHeader = [request valueForHTTPHeaderField:@"Authorization"];
             if (authHeader.length) TPKAdblockNoteTwitchAuthHeader(authHeader);
-        } else if (TPKAdblockIsMasterPlaylistHost(sniffHost)) {
-            NSString *login = TPKAdblockChannelLoginFromUsherURL(request.URL);
-            if (login.length) TPKChannelResolverNoteStreamLogin(login);
         }
     }
     if (!request || !TPKAdblockIsEnabled() || TPKAdblockIsInternalProxyDispatch())

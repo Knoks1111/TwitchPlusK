@@ -1,27 +1,10 @@
-// Lancement et fil Live.
+// Fil Live de l’accueil.
 
-#import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
-typedef NS_ENUM(NSInteger, TPKLaunchDestination) {
-    TPKLaunchDestinationDefault = 0,
-    TPKLaunchDestinationHomeFollowing,
-    TPKLaunchDestinationHomeLive,
-    TPKLaunchDestinationHomeClips,
-    TPKLaunchDestinationBrowseCategories,
-    TPKLaunchDestinationBrowseLiveChannels,
-    TPKLaunchDestinationActivity,
-    TPKLaunchDestinationProfile,
-};
-
 void tpk_registerHomeFeatureDefaults(void);
-
-TPKLaunchDestination tpk_launchDestination(void);
-void tpk_setLaunchDestination(TPKLaunchDestination destination);
-
-// Onglet de la barre visé par une destination, -1 si aucune.
-NSInteger tpk_launchDestinationTab(TPKLaunchDestination destination);
 
 BOOL tpk_keepLiveFeedPlayingEnabled(void);
 void tpk_setKeepLiveFeedPlayingEnabled(BOOL enabled);
@@ -31,5 +14,25 @@ void tpk_setHideFollowedRecapsEnabled(BOOL enabled);
 
 // Installe les hooks. Watch limit : voir tpK-adblock-data.m.
 void tpk_installHomeFeatureRuntimeHooks(void);
+
+typedef NS_ENUM(NSInteger, TPKAutoOrientationLockMode) {
+    TPKAutoOrientationLockModeDisabled = 0,
+    TPKAutoOrientationLockModeLandscapeLeft,
+    TPKAutoOrientationLockModeLandscapeRight,
+    TPKAutoOrientationLockModeBothLandscapes,
+};
+
+// Disabled by default. Disabling removes the custom button and stops auto-lock.
+BOOL tpk_orientationLockButtonEnabled(void);
+void tpk_setOrientationLockButtonEnabled(BOOL enabled);
+TPKAutoOrientationLockMode tpk_autoOrientationLockMode(void);
+void tpk_setAutoOrientationLockMode(TPKAutoOrientationLockMode mode);
+
+// Current state of the custom player button.
+BOOL tpk_isOrientationLocked(void);
+
+void tpk_togglePlayerOrientationLock(UIView *sender);
+void tpk_trackPlayerHostViewLifecycle(UIView *view);
+void tpk_swizzle_orientation_lock(void);
 
 NS_ASSUME_NONNULL_END

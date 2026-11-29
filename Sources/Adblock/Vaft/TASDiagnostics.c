@@ -2,7 +2,7 @@
 #import <UIKit/UIKit.h>
 #import <CoreMedia/CoreMedia.h>
 #import "Adblock/tpK-adblock-settings.h"
-#import "System/tpK-system-player-reload.h"
+#import "System/tpK-system-player-controls.h"
 #include <inttypes.h>
 #include <math.h>
 #include <stdlib.h>

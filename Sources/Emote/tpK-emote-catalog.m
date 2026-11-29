@@ -1,4 +1,5 @@
 #import "Emote/tpK-emote-catalog.h"
+#import "Core/tpK-core-manager.h"
 #import "Picker/tpK-picker-settings.h"
 #import "Adblock/Emote/tpK-adblock-emote-proxy.h"
 #import <math.h>
@@ -1496,6 +1497,16 @@ static NSDictionary *TPKConnectionSetWithPayload(id connections) {
             dispatch_async(self.stateQueue, ^{
                 if (![self requestIsCurrent:request]) return;
                 [self.tasks removeObjectForKey:request.taskKey];
+                NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class]
+                    ? ((NSHTTPURLResponse *)response).statusCode : 0;
+                BOOL missingChannel = !request.global && !request.setID.length && status == 404;
+                if (result.error && !missingChannel) {
+                    NSError *failure = result.error;
+                    NSString *scope = request.setID.length ? @"set" : (request.global ? @"global" : @"channel");
+                    [[TPKManager sharedManager] log:@"⚠️ Emote catalog %@ (%@): load failed HTTP=%ld error=%@:%ld",
+                        TPKEmoteProviderName(request.provider), scope, (long)status,
+                        failure.domain, (long)failure.code];
+                }
                 BOOL shouldPersist = result.sections &&
                     (!request.setID.length || result.sections.count > 0);
                 if (shouldPersist) {

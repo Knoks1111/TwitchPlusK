@@ -11,4 +11,6 @@ FOUNDATION_EXPORT NSString *TPKChatEmoteIdentifier(NSURL *url, CGSize size);
 #ifdef __cplusplus
 namespace facebook { namespace jsi { class Runtime; } }
 bool TPKChatEmoteSizeInstall(facebook::jsi::Runtime &runtime);
+bool TPKChatEmoteCardInstall(facebook::jsi::Runtime &runtime);
+bool TPKChatLocalEmotesInstall(facebook::jsi::Runtime &runtime);
 #endif

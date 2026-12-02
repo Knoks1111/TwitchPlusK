@@ -121,27 +121,50 @@ static BOOL TPKHideHighlight(NSMutableDictionary *data, TPKChatHighlight option)
     NSMutableDictionary *user = TPKHighlightObject(data[@"user"]);
     NSMutableDictionary *userChannel = TPKHighlightObject(user[@"channel"]);
     NSMutableDictionary *channel = TPKHighlightObject(data[@"channel"]);
+    BOOL changed = NO;
     switch (option) {
         case TPKChatHighlightPinned:
-            return TPKEmptyHighlightList(TPKHighlightObject(channel[@"pinnedChatMessages"]), @"edges");
+            changed |= TPKEmptyHighlightList(TPKHighlightObject(channel[@"pinnedChatMessages"]), @"edges");
+            changed |= TPKEmptyHighlightList(TPKHighlightObject(data[@"pinnedChatMessages"]), @"edges");
+            return changed;
         case TPKChatHighlightHypeTrain:
-            return TPKNullHighlight(TPKHighlightObject(userChannel[@"hypeTrain"]), @"execution");
+            changed |= TPKNullHighlight(TPKHighlightObject(userChannel[@"hypeTrain"]), @"execution");
+            changed |= TPKNullHighlight(TPKHighlightObject(channel[@"hypeTrain"]), @"execution");
+            changed |= TPKNullHighlight(TPKHighlightObject(data[@"hypeTrain"]), @"execution");
+            return changed;
         case TPKChatHighlightPrediction: {
-            BOOL changed = TPKEmptyHighlightList(userChannel, @"activePredictionEvents");
+            changed |= TPKEmptyHighlightList(userChannel, @"activePredictionEvents");
             changed |= TPKEmptyHighlightList(userChannel, @"lockedPredictionEvents");
             changed |= TPKEmptyHighlightList(TPKHighlightObject(userChannel[@"resolvedPredictionEvents"]), @"edges");
+            changed |= TPKEmptyHighlightList(data, @"activePredictionEvents");
+            changed |= TPKEmptyHighlightList(data, @"lockedPredictionEvents");
+            changed |= TPKEmptyHighlightList(TPKHighlightObject(data[@"resolvedPredictionEvents"]), @"edges");
             return changed;
         }
         case TPKChatHighlightPoll:
-            return TPKNullHighlight(user, @"viewablePoll");
+            changed |= TPKNullHighlight(user, @"viewablePoll");
+            changed |= TPKNullHighlight(data, @"viewablePoll");
+            return changed;
         case TPKChatHighlightGoal: {
-            BOOL changed = TPKEmptyHighlightList(TPKHighlightObject(userChannel[@"goals"]), @"edges");
+            changed |= TPKEmptyHighlightList(TPKHighlightObject(userChannel[@"goals"]), @"edges");
             changed |= TPKEmptyHighlightList(TPKHighlightObject(channel[@"communityPointsSettings"]), @"goals");
+            changed |= TPKEmptyHighlightList(TPKHighlightObject(data[@"goals"]), @"edges");
+            changed |= TPKEmptyHighlightList(TPKHighlightObject(data[@"communityPointsSettings"]), @"goals");
             return changed;
         }
         default:
             return NO;
     }
+}
+
+static BOOL TPKHideHighlightInContainers(NSMutableDictionary *data, TPKChatHighlight option, NSUInteger depth) {
+    if (depth > 8) return NO;
+    BOOL changed = TPKHideHighlight(data, option);
+    for (NSString *key in @[@"user", @"channel", @"community"]) {
+        NSMutableDictionary *child = TPKHighlightObject(data[key]);
+        if (child) changed |= TPKHideHighlightInContainers(child, option, depth + 1);
+    }
+    return changed;
 }
 
 static BOOL TPKDismissDropsBanners(NSMutableDictionary *data, NSString *operation) {
@@ -176,7 +199,7 @@ static NSData *TPKFilterHighlights(NSData *bytes, NSArray *operations) {
         id data = result[@"data"];
         if (![data isKindOfClass:NSMutableDictionary.class]) continue;
         if (option == TPKChatHighlightDrops) changed |= TPKDismissDropsBanners(data, operation);
-        else changed |= TPKHideHighlight(data, option);
+        else changed |= TPKHideHighlightInContainers(data, option, 0);
     }
     return changed ? ([NSJSONSerialization dataWithJSONObject:json options:0 error:nil] ?: bytes) : bytes;
 }
@@ -194,7 +217,7 @@ static const NSUInteger kHighlightResponseLimit = 2 * 1024 * 1024;
 
 @implementation NSObject (TPKChatHighlightHooks)
 - (void)tpk_highlightSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
-    TPKAutoClaimReceiveData(task, data);
+    if (![self isKindOfClass:NSClassFromString(@"Apollo.URLSessionClient")]) TPKAutoClaimReceiveData(task, data);
     id state = objc_getAssociatedObject(task, &kHighlightResponseKey);
     if (!state) {
         state = NSNull.null;
@@ -222,7 +245,7 @@ static const NSUInteger kHighlightResponseLimit = 2 * 1024 * 1024;
 }
 
 - (void)tpk_highlightSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
-    TPKAutoClaimCompleteTask(task, error);
+    if (![self isKindOfClass:NSClassFromString(@"Apollo.URLSessionClient")]) TPKAutoClaimCompleteTask(task, error);
     id state = objc_getAssociatedObject(task, &kHighlightResponseKey);
     objc_setAssociatedObject(task, &kHighlightResponseKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if ([state isKindOfClass:TPKHighlightResponse.class]) {
@@ -274,6 +297,15 @@ static BOOL TPKInstallHighlightHook(Class cls, SEL original, SEL replacement) {
     class_addMethod(cls, original, method_getImplementation(method), method_getTypeEncoding(method));
     tpk_swizzle(cls, NSObject.class, original, replacement);
     return YES;
+}
+
+void TPKChatHighlightsInstallApollo(Class transport) {
+    static BOOL installed;
+    SEL receive = @selector(URLSession:dataTask:didReceiveData:);
+    SEL complete = @selector(URLSession:task:didCompleteWithError:);
+    if (installed || !class_getInstanceMethod(transport, receive) || !class_getInstanceMethod(transport, complete)) return;
+    TPKInstallHighlightHook(transport, receive, @selector(tpk_highlightSession:dataTask:didReceiveData:));
+    installed = TPKInstallHighlightHook(transport, complete, @selector(tpk_highlightSession:task:didCompleteWithError:));
 }
 
 void TPKChatHighlightsSetup(void) {

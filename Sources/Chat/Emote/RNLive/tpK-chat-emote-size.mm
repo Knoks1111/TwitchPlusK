@@ -17,7 +17,7 @@ public:
 static const char *sizeAdapter = R"TPKSIZE(
 (function () {
   if (globalThis.__TPKEmoteSize) return true;
-  const emotes = __r(3461), reactModule = __r(72), React = reactModule.default || reactModule;
+  const emotes = __r(3754), reactModule = __r(74), React = reactModule.default || reactModule;
   const original = emotes.EmotePart;
   if (typeof original !== 'function' || typeof React.cloneElement !== 'function') return false;
   const listeners = new Set(), dimensions = new Map();

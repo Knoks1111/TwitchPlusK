@@ -84,16 +84,16 @@ static void Enqueue(id object, std::function<void(jsi::Runtime &)> &&work) {
 static BOOL Approved(id source) {
     auto versionFunction = (NSDictionary *(*)(void))dlsym(RTLD_DEFAULT, "RCTGetReactNativeVersion");
     NSDictionary *version = versionFunction ? versionFunction() : nil;
-    if ([version[@"major"] integerValue] != 0 || [version[@"minor"] integerValue] != 86 ||
-        [version[@"patch"] integerValue] != 3) return NO;
+    if ([version[@"major"] integerValue] != 0 || [version[@"minor"] integerValue] != 88 ||
+        [version[@"patch"] integerValue] != 1) return NO;
     if (![source respondsToSelector:@selector(data)]) return NO;
     NSData *data = [source valueForKey:@"data"];
-    if (![data isKindOfClass:NSData.class] || data.length != 29678860) return NO;
+    if (![data isKindOfClass:NSData.class] || data.length != 31828756) return NO;
     unsigned char digest[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
     NSMutableString *hash = [NSMutableString string];
     for (unsigned char byte : digest) [hash appendFormat:@"%02x", byte];
-    return [hash isEqualToString:@"1866099398b36a4fc98717dca5715547d6f16785bfa3dc8f74605fe98d1755d8"];
+    return [hash isEqualToString:@"4a14abd50fd05110cd5a42d75cd966586b3a87d4d48b0983b9360659806f4b69"];
 }
 
 static void Start(id self, SEL selector) {
@@ -104,6 +104,8 @@ static void Start(id self, SEL selector) {
         id object = weakObject;
         if (!object || ![objc_getAssociatedObject(object, &approvedKey) boolValue]) return;
         NativeInstallLog(TPKChatEmoteSizeInstall(runtime), @"emote-size adapter ready", @"unsupported emote-size export");
+        NativeInstallLog(TPKChatEmoteCardInstall(runtime), @"emote-card adapter ready", @"unsupported emote-card export");
+        NativeInstallLog(TPKChatLocalEmotesInstall(runtime), @"local emotes adapter ready", @"unsupported local emotes export");
         NativeInstallLog(TPKNativeFirstChatterInstall(runtime), @"first-chatter adapter ready (native flag)", @"unsupported first-chatter export");
         NativeInstallLog(TPKNativeDeletedMessagesInstall(runtime), @"deleted-message adapter ready", @"unsupported deleted-message exports");
     });

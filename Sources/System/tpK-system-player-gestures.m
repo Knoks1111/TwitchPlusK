@@ -10,7 +10,7 @@
 #import "System/tpK-system-player-gestures.h"
 #import "System/tpK-system-player-controls.h"
 #import "Localization/tpK-localization-manager.h"
-#import "UI/tpK-oled-mode.h"
+#import "UI/tpK-ui-feedback.h"
 
 static NSString *const kTPKPlayerGesturesEnabledKey =
     @"tpk_player_gestures_enabled";
@@ -42,190 +42,11 @@ static const NSInteger kTPKPlayerGesturesMaximumDeadZone = 100;
 
 static char kTPKPlayerGestureRecognizerKey;
 static NSHashTable<UIWindow *> *s_playerGestureWindows;
-static char kTPKPlayerGestureOverlayKey;
+
 static CGFloat tpk_playerGestureFakeBrightness;
-@class TPKPlayerHUD;
-static __weak TPKPlayerHUD *s_dimmedHUD;
-
-static UIImage *tpk_playerGestureCachedSystemImage(NSString *name) {
-    if (!name.length) return nil;
-
-    static NSCache<NSString *, UIImage *> *cache;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        cache = [[NSCache alloc] init];
-    });
-
-    UIImage *image = [cache objectForKey:name];
-    if (!image) {
-        image = [UIImage systemImageNamed:name];
-        if (image) [cache setObject:image forKey:name];
-    }
-    return image;
-}
-
 static void tpk_playerGestureRefreshExistingViews(void);
 
-@interface TPKPlayerBrightnessIcon : UIView
-@property (nonatomic) CGFloat level;
-@end
 
-@implementation TPKPlayerBrightnessIcon
-- (void)drawRect:(CGRect)rect {
-    CGContextRef context = UIGraphicsGetCurrentContext();
-    if (!context) return;
-
-    CGRect bounds = self.bounds;
-    CGFloat size = MIN(CGRectGetWidth(bounds), CGRectGetHeight(bounds));
-    CGFloat x = CGRectGetMidX(bounds), y = CGRectGetMidY(bounds);
-    CGFloat core = size * 0.19, level = self.level;
-    CGContextSetFillColorWithColor(context, UIColor.whiteColor.CGColor);
-    CGContextFillEllipseInRect(context, CGRectMake(x - core, y - core, core * 2, core * 2));
-
-    if (level < 0) {
-        CGFloat progress = level / kTPKPlayerGestureMinimumFakeBrightness;
-        CGFloat radius = core * progress;
-        CGContextSetBlendMode(context, kCGBlendModeClear);
-        CGContextFillEllipseInRect(context, CGRectMake(x + core * 0.78 * progress - radius,
-            y - radius, radius * 2, radius * 2));
-        return;
-    }
-    if (level <= 0) return;
-
-    CGContextSetStrokeColorWithColor(context, UIColor.whiteColor.CGColor);
-    CGContextSetAlpha(context, 0.25 + 0.75 * level);
-    CGContextSetLineWidth(context, MAX(1, size * 0.075));
-    CGContextSetLineCap(context, kCGLineCapRound);
-    CGFloat start = core + size * 0.13, end = start + size * 0.16 * level;
-    for (NSUInteger index = 0; index < 8; index++) {
-        CGFloat angle = index * M_PI / 4;
-        CGFloat dx = cos(angle), dy = sin(angle);
-        CGContextMoveToPoint(context, x + dx * start, y + dy * start);
-        CGContextAddLineToPoint(context, x + dx * end, y + dy * end);
-    }
-    CGContextStrokePath(context);
-}
-@end
-
-@interface TPKPlayerHUD : UIView
-- (void)showText:(NSString *)text icon:(NSString *)icon level:(CGFloat)level
-            tint:(UIColor *)tint video:(UIView *)video;
-- (void)setDimming:(CGFloat)opacity;
-@end
-
-@implementation TPKPlayerHUD {
-    UIView *_pill, *_dimmer;
-    UIImageView *_icon;
-    TPKPlayerBrightnessIcon *_brightness;
-    UILabel *_label;
-    __weak UIView *_video;
-    dispatch_source_t _hideTimer;
-    BOOL _oled;
-}
-
-- (instancetype)initWithFrame:(CGRect)frame {
-    self = [super initWithFrame:frame];
-    if (!self) return nil;
-    self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    self.layer.zPosition = 1000;
-    self.userInteractionEnabled = NO;
-    self.accessibilityElementsHidden = YES;
-
-    _pill = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 156, 32)];
-    _pill.layer.cornerRadius = 16;
-    _pill.clipsToBounds = YES;
-    _pill.layer.borderWidth = 1;
-    _pill.layer.borderColor = [UIColor colorWithRed:0.569 green:0.278 blue:1 alpha:1].CGColor;
-    _pill.alpha = 0;
-    [self addSubview:_pill];
-
-    CGRect iconFrame = CGRectMake(11, 9, 14, 14);
-    _icon = [[UIImageView alloc] initWithFrame:iconFrame];
-    _icon.contentMode = UIViewContentModeScaleAspectFit;
-    _brightness = [[TPKPlayerBrightnessIcon alloc] initWithFrame:iconFrame];
-    _brightness.opaque = NO;
-    _label = [[UILabel alloc] initWithFrame:CGRectMake(31, 0, 115, 32)];
-    _label.textColor = UIColor.whiteColor;
-    _label.font = [UIFont boldSystemFontOfSize:13];
-    _label.textAlignment = NSTextAlignmentCenter;
-    _label.adjustsFontSizeToFitWidth = YES;
-    _label.minimumScaleFactor = 0.85;
-    for (UIView *view in @[_icon, _brightness, _label]) [_pill addSubview:view];
-    return self;
-}
-
-- (void)dealloc {
-    if (_hideTimer) dispatch_source_cancel(_hideTimer);
-}
-
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    _dimmer.frame = self.bounds;
-    UIView *video = _video;
-    CGRect area = video && video.window == self.window ? [video convertRect:video.bounds toView:self] : CGRectZero;
-    if (CGRectIsEmpty(area)) area = self.bounds;
-    CGFloat x = MIN(MAX(8, CGRectGetMidX(area) - 78), MAX(8, CGRectGetWidth(self.bounds) - 164));
-    CGFloat top = CGRectGetMinY(area) + 8;
-    if (!_video) top = self.safeAreaInsets.top + 8;
-    CGFloat y = MIN(MAX(8, top), MAX(8, CGRectGetHeight(self.bounds) - 40));
-    CGRect frame = CGRectMake(x, y, 156, 32);
-    if (!CGRectEqualToRect(_pill.frame, frame)) _pill.frame = frame;
-}
-
-- (void)safeAreaInsetsDidChange {
-    [super safeAreaInsetsDidChange];
-    [self setNeedsLayout];
-}
-
-- (void)setDimming:(CGFloat)opacity {
-    if (!_dimmer && opacity > 0) {
-        _dimmer = [[UIView alloc] initWithFrame:self.bounds];
-        _dimmer.backgroundColor = UIColor.blackColor;
-        [self insertSubview:_dimmer belowSubview:_pill];
-    }
-    if (fabs(_dimmer.alpha - opacity) >= 0.001) _dimmer.alpha = opacity;
-}
-
-- (void)showText:(NSString *)text icon:(NSString *)icon level:(CGFloat)level
-            tint:(UIColor *)tint video:(UIView *)video {
-    _video = video;
-    [self setNeedsLayout];
-    [self layoutIfNeeded];
-
-    BOOL oled = TPKOLEDModeEnabled();
-    if (!_pill.backgroundColor || _oled != oled) {
-        _oled = oled;
-        _pill.backgroundColor = oled ? UIColor.blackColor : [UIColor colorWithWhite:0.08 alpha:1];
-    }
-    if (![_label.text isEqualToString:text]) _label.text = text;
-    _brightness.hidden = icon != nil;
-    _icon.hidden = !icon;
-    if (icon) {
-        UIColor *color = tint ?: UIColor.whiteColor;
-        if (![_icon.tintColor isEqual:color]) _icon.tintColor = color;
-        UIImage *image = tpk_playerGestureCachedSystemImage(icon);
-        if (_icon.image != image) _icon.image = image;
-    } else if (fabs(_brightness.level - level) >= 0.001) {
-        _brightness.level = level;
-        [_brightness setNeedsDisplay];
-    }
-    if (_pill.alpha < 1)
-        [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState
-            animations:^{ self->_pill.alpha = 1; } completion:nil];
-
-    if (!_hideTimer) {
-        _hideTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-        __weak UIView *pill = _pill;
-        dispatch_source_set_event_handler(_hideTimer, ^{
-            [UIView animateWithDuration:0.18 animations:^{ pill.alpha = 0; }];
-        });
-        dispatch_resume(_hideTimer);
-    }
-    dispatch_source_set_timer(_hideTimer, dispatch_time(DISPATCH_TIME_NOW, 850 * NSEC_PER_MSEC),
-        DISPATCH_TIME_FOREVER, 50 * NSEC_PER_MSEC);
-}
-
-@end
 
 static TPKPlayerGestureAssignment tpk_legacyGestureAssignment(NSInteger side, NSInteger brightness, NSInteger volume) {
     if (side == brightness) return TPKPlayerGestureAssignmentBrightness;
@@ -325,43 +146,16 @@ void tpk_setPlayerGesturesDeadZone(NSInteger deadZone) {
     [tpk_playerGestureDefaults() setInteger:tpk_limitGestureDeadZone(deadZone) forKey:kTPKPlayerGesturesDeadZoneKey];
 }
 
-static TPKPlayerHUD *tpk_playerHUD(UIWindow *window) {
-    if (!window) return nil;
-    TPKPlayerHUD *hud = objc_getAssociatedObject(window, &kTPKPlayerGestureOverlayKey);
-    if (!hud) {
-        hud = [[TPKPlayerHUD alloc] initWithFrame:window.bounds];
-        objc_setAssociatedObject(window, &kTPKPlayerGestureOverlayKey, hud, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [window addSubview:hud];
-    }
-    return hud;
-}
-
-static void tpk_updatePlayerDimming(TPKPlayerHUD *hud) {
-    if (s_dimmedHUD != hud) [s_dimmedHUD setDimming:0];
-    [hud setDimming:-tpk_playerGestureFakeBrightness];
-    s_dimmedHUD = tpk_playerGestureFakeBrightness < 0 ? hud : nil;
-}
-
 static void tpk_playerGestureShowOverlay(UIView *video, TPKPlayerGestureAssignment assignment, CGFloat value) {
-    TPKPlayerHUD *hud = tpk_playerHUD(video.window);
-    tpk_updatePlayerDimming(hud);
+    TPKInfoTooltipSetDimming(video.window, -tpk_playerGestureFakeBrightness);
     BOOL brightness = assignment == TPKPlayerGestureAssignmentBrightness;
     if (brightness && tpk_playerGestureFakeBrightness < -0.001)
         value = tpk_playerGestureFakeBrightness;
     NSString *format = brightness ? L(@"player_gestures_brightness_format") : L(@"player_gestures_volume_format");
     NSString *icon = brightness ? nil : value <= 0.001 ? @"speaker.slash.fill" :
         value < 0.34 ? @"speaker.wave.1.fill" : value < 0.67 ? @"speaker.wave.2.fill" : @"speaker.wave.3.fill";
-    [hud showText:[NSString stringWithFormat:format, (double)(value * 100)]
-        icon:icon level:value tint:UIColor.whiteColor video:video];
+    TPKInfoTooltipShow(video, [NSString stringWithFormat:format, (double)(value * 100)], icon, value);
 }
-
-void tpk_showPlayerGestureOverlayWithTint(UIView *geometryView, NSString *text, NSString *icon, UIColor *tint) {
-    if (!text.length || !icon.length) return;
-    TPKPlayerHUD *hud = tpk_playerHUD(geometryView.window);
-    tpk_updatePlayerDimming(hud);
-    [hud showText:text icon:icon level:0 tint:tint video:nil];
-}
-
 static UISlider *tpk_volumeSliderInView(UIView *view) {
     if ([view isKindOfClass:UISlider.class]) return (UISlider *)view;
     for (UIView *child in view.subviews) {
@@ -617,8 +411,8 @@ static void tpk_playerGestureRefreshExistingViews(void) {
     if (!enabled) {
         tpk_endVolumeGesture(YES);
         tpk_playerGestureFakeBrightness = 0;
-        [s_dimmedHUD setDimming:0];
-        s_dimmedHUD = nil;
+        TPKInfoTooltipSetDimming(nil, 0);
+
     }
 }
 

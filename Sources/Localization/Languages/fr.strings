@@ -29,7 +29,7 @@
 "switch_keep_live_feed_playing" = "Continuer la lecture du fil Live";
 "switch_hide_followed_recaps" = "Masquer « Des chaînes que vous suivez »";
 "section_tab_bar" = "Barre d’onglets et lancement";
-"chat_highlights_title" = "Bandeaux du chat";
+"chat_highlights_title" = "Masquer les bandeaux du chat";
 "chat_highlights_pinned" = "Messages épinglés";
 "chat_highlights_hype_train" = "Trains de la hype";
 "chat_highlights_prediction" = "Prédictions";
@@ -39,9 +39,6 @@
 "tab_bar_header_launch" = "Page de démarrage";
 "tab_bar_header_visible" = "Onglets visibles";
 "tab_bar_header_hidden" = "Onglets masqués";
-"tab_bar_liquid_glass" = "Liquid Glass";
-"desc_liquid_glass" = "Rend la barre d’onglets flottante et modifie l’apparence de certains boutons dans Twitch.";
-"tab_bar_liquid_glass_restart" = "Fermez complètement Twitch et relancez-le pour appliquer le réglage Liquid Glass.";
 "tab_bar_subpage" = "Page à ouvrir";
 "tab_bar_hide" = "Masquer";
 "tab_bar_choose_launch" = "Choisir comme page de démarrage";
@@ -77,7 +74,7 @@
 "player_gestures_dead_zone_message" = "Distance minimale à parcourir avant que le geste agisse.";
 "player_gestures_volume_format" = "Volume : %.0f%%";
 "player_gestures_brightness_format" = "Luminosité : %.0f%%";
-"switch_orientation_lock_button" = "Bouton de verrouillage";
+"switch_orientation_lock_button" = "Verrouillage de la rotation";
 "orientation_mode_disabled" = "Désactivé";
 "orientation_mode_manual" = "Manuel";
 "orientation_mode_auto_left" = "Automatique à gauche";
@@ -214,6 +211,14 @@
 "error_missing_favorites_key" = "Clé « ui.emote_menu.favorites » introuvable.\nVérifie que c'est bien un export 7TV PC.";
 "error_no_favorites_in_file" = "Ce fichier ne contient pas d'emotes 7TV en favoris.";
 "empty_no_favorites" = "Aucun favori pour l'instant.";
+"emote_card_favorite_add" = "Ajouter aux favoris";
+"emote_card_favorite_remove" = "Retirer des favoris";
+"emote_card_global" = "Émote %@ globale";
+"emote_card_channel" = "Émote %@ de chaîne";
+"emote_card_shared" = "Émote %@ partagée";
+"emote_card_set" = "Émote %@ · Set d’émotes";
+"emote_card_provider" = "Émote %@";
+"emote_card_third_party" = "Émote tierce";
 "favorites_count_format" = "%lu emote(s) en favoris";
 "alert_clear_favorites_title" = "Vider les favoris";
 "alert_clear_favorites_message" = "Supprimer les %lu emotes en favoris ?";

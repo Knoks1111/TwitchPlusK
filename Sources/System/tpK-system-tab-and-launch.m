@@ -1,13 +1,11 @@
 #import "System/tpK-system-tab-and-launch.h"
 #import "Core/tpK-core-manager.h"
-#import <CoreFoundation/CoreFoundation.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <math.h>
 
 static NSString *const kTPKTabKeyPrefix = @"tpk_tab_hidden_";
 static NSString *const kTPKTabOrderKey = @"tpk_tab_order";
-static NSString *const kTPKTabLiquidGlassKey = @"tpk_tab_liquid_glass";
 static NSString *const TPKLaunchDestinationKey = @"tpk_launch_destination";
 static TPKLaunchDestination TPKNativeLaunchDestination;
 static char TPKHomeFeedSurfaceKey;
@@ -45,32 +43,9 @@ NSInteger tpk_launchDestinationTab(TPKLaunchDestination destination) {
     return -1;
 }
 
-BOOL tpk_tabLiquidGlassAvailable(void) {
-    return NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26;
-}
-
-BOOL tpk_tabLiquidGlassEnabled(void) {
-    return [NSUserDefaults.standardUserDefaults boolForKey:kTPKTabLiquidGlassKey];
-}
-
-void tpk_setTabLiquidGlassEnabled(BOOL enabled) {
-    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:kTPKTabLiquidGlassKey];
-}
-
-void tpk_applyTabLiquidGlassAtLaunch(void) {
-    if (!tpk_tabLiquidGlassAvailable() || !tpk_tabLiquidGlassEnabled()) return;
-
-    @try {
-        NSString *key = @"UIDesignRequiresCompatibility";
-        id info = (__bridge id)CFBundleGetInfoDictionary(CFBundleGetMainBundle());
-        if ([info isKindOfClass:NSMutableDictionary.class]) {
-            [(NSMutableDictionary *)info setObject:@NO forKey:key];
-            if ([[NSBundle.mainBundle objectForInfoDictionaryKey:key] isEqual:@NO]) return;
-        }
-        NSLog(@"[TwitchPlusK] Unable to set Liquid Glass bundle compatibility.");
-    } @catch (NSException *exception) {
-        NSLog(@"[TwitchPlusK] Liquid Glass bundle update failed: %@", exception.name);
-    }
+BOOL tpk_usesNativeLiquidGlass(void) {
+    return NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26 &&
+        ![[NSBundle.mainBundle objectForInfoDictionaryKey:@"UIDesignRequiresCompatibility"] boolValue];
 }
 
 static size_t TPKTabNormalizeOrder(const NSInteger *input, size_t count, NSInteger *output) {
@@ -331,7 +306,7 @@ static BOOL TPKIsManagedTabBar(UITabBarController *controller) {
         initialProperties = updated;
     });
     UIView *surface = [self tpk_launchViewWithModuleName:moduleName initialProperties:initialProperties];
-    if (surface && tpk_tabLiquidGlassAvailable() && tpk_tabLiquidGlassEnabled())
+    if (surface && NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26)
         objc_setAssociatedObject(surface, &TPKHomeFeedSurfaceKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return surface;
 }
@@ -393,7 +368,7 @@ void tpk_installTabAndLaunchHooks(void) {
         if (!TPKHomeRootHookInstalled)
             TPKHomeRootHookInstalled = TPKTabInstallHook(NSClassFromString(@"RCTRootViewFactory"),
                 @selector(viewWithModuleName:initialProperties:), @selector(tpk_launchViewWithModuleName:initialProperties:));
-        if (!TPKHomeFeedLayoutHookInstalled && tpk_tabLiquidGlassAvailable() && tpk_tabLiquidGlassEnabled())
+        if (!TPKHomeFeedLayoutHookInstalled && NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26)
             TPKHomeFeedLayoutHookInstalled = TPKTabInstallHook(NSClassFromString(@"Twitch.TwitchRNDiscoveryFeedViewController"),
                 @selector(viewDidLayoutSubviews), @selector(tpk_homeFeedDidLayoutSubviews));
         if (!TPKLaunchTabHookInstalled)

@@ -20,6 +20,7 @@ static NSString *const kTPKNativeThemeDidChangeNotification =
     @"ThemeManagerCurrentThemeDidChangeNotification";
 
 typedef UIColor *(*TPKOLEDColorRedIMP)(id, SEL, CGFloat, CGFloat, CGFloat, CGFloat);
+typedef UIColor *(*TPKOLEDSheetBackgroundIMP)(id, SEL);
 typedef void (*TPKOLEDViewBackgroundIMP)(id, SEL, UIColor *);
 typedef void (*TPKOLEDViewIdentifierIMP)(id, SEL, NSString *);
 typedef void (*TPKOLEDViewDidAppearIMP)(id, SEL, BOOL);
@@ -41,6 +42,7 @@ static uintptr_t tpk_oledTwitchImageStart = 0;
 static uintptr_t tpk_oledTwitchImageEnd = 0;
 static TPKOLEDColorRedIMP tpk_oledOriginalColorWithRed = NULL;
 static TPKOLEDColorRedIMP tpk_oledOriginalInitWithRed = NULL;
+static TPKOLEDSheetBackgroundIMP tpk_oledOriginalSheetBackground = NULL;
 static TPKOLEDViewBackgroundIMP tpk_oledNativeSetBackgroundColor = NULL;
 static TPKOLEDViewIdentifierIMP tpk_oledNativeSetIdentifier = NULL;
 static TPKOLEDViewDidAppearIMP tpk_oledOriginalViewDidAppear = NULL;
@@ -154,7 +156,7 @@ static BOOL tpk_oledChatEventCard(UIView *view) {
     return TPKChatEventGroupForIdentifier(view.accessibilityIdentifier.UTF8String) != TPKChatEventGroupNone;
 }
 
-static BOOL tpk_oledReactBackgroundColor(UIColor *color) {
+static BOOL tpk_oledBackgroundColorMatches(UIColor *color, CGFloat maxBrightness) {
     if (!color) return NO;
     CGFloat red = 0.0;
     CGFloat green = 0.0;
@@ -167,7 +169,13 @@ static BOOL tpk_oledReactBackgroundColor(UIColor *color) {
     if (alpha < 0.95) return NO;
     CGFloat maximum = MAX(red, MAX(green, blue));
     CGFloat minimum = MIN(red, MIN(green, blue));
-    return maximum > 0.01 && maximum - minimum <= 0.04;
+    return maximum > 0.01 && maximum <= maxBrightness && maximum - minimum <= 0.04;
+}
+
+static UIColor *tpk_oledSheetBackground(id self, SEL _cmd) {
+    UIColor *color = tpk_oledOriginalSheetBackground(self, _cmd);
+    return tpk_oledApplyEnabled() && tpk_oledBackgroundColorMatches(color, 0.16)
+        ? UIColor.blackColor : color;
 }
 
 static const TPKOLEDReactBackgroundHook *tpk_oledReactBackgroundHookForReceiver(id receiver) {
@@ -189,7 +197,7 @@ static void tpk_oledSetReactBackgroundColor(id self, SEL _cmd, UIColor *color) {
     TPKChatEventGroup group = TPKChatEventGroupForIdentifier(view.accessibilityIdentifier.UTF8String);
     UIColor *eventColor = [TPKChatEventAppearance backgroundForGroup:group oled:tpk_oledApplyEnabled()];
     BOOL eligible = tpk_oledReactBackgroundView(view) &&
-        tpk_oledReactBackgroundColor(color);
+        tpk_oledBackgroundColorMatches(color, CGFLOAT_MAX);
 
     if (eventColor || (eligible && tpk_oledApplyEnabled())) {
         objc_setAssociatedObject(view, &kTPKOLEDOriginalReactBackgroundKey,
@@ -275,7 +283,7 @@ static void tpk_oledApplyReactBackgrounds(UIView *view) {
     UIColor *color = objc_getAssociatedObject(view, &kTPKOLEDOriginalReactBackgroundKey)
         ?: view.backgroundColor;
     if (tpk_oledReactBackgroundView(view) &&
-        (tpk_oledChatEventCard(view) || tpk_oledReactBackgroundColor(color))) {
+        (tpk_oledChatEventCard(view) || tpk_oledBackgroundColorMatches(color, CGFLOAT_MAX))) {
         tpk_oledSetReactBackgroundColor(view, @selector(setBackgroundColor:), color);
     }
     for (UIView *subview in view.subviews) {
@@ -394,6 +402,15 @@ static void tpk_oledInstallRuntimeHooks(void) {
     Method identifierMethod = class_getInstanceMethod(UIView.class, @selector(setAccessibilityIdentifier:));
     if (identifierMethod) tpk_oledNativeSetIdentifier =
         (TPKOLEDViewIdentifierIMP)method_getImplementation(identifierMethod);
+
+    Class sheetClass = NSClassFromString(@"TrueSheetViewController");
+    Method sheetBackground = sheetClass
+        ? tpk_oledMethodDeclaredOnClass(sheetClass, @selector(backgroundColor)) : NULL;
+    if (sheetBackground) {
+        tpk_oledOriginalSheetBackground =
+            (TPKOLEDSheetBackgroundIMP)method_getImplementation(sheetBackground);
+        method_setImplementation(sheetBackground, (IMP)tpk_oledSheetBackground);
+    }
 
     tpk_oledInstallReactBackgroundHooks();
     tpk_oledInstallViewControllerHook();

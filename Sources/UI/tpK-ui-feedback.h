@@ -1,5 +1,5 @@
 /*
- * tpK-info-tooltip.h
+ * tpK-ui-feedback.h
  *
  * Composant réutilisable "bouton info + bulle tooltip" pour les écrans de
  * réglages TwitchPlusK. Remplace les longues descriptions/footers affichés
@@ -23,6 +23,11 @@
 #import <UIKit/UIKit.h>
 
 NS_ASSUME_NONNULL_BEGIN
+
+// Brief, non-interactive feedback anchored to a view.
+FOUNDATION_EXPORT void TPKInfoTooltipShow(UIView *anchor, NSString *text,
+                                         NSString * _Nullable icon, CGFloat brightness);
+FOUNDATION_EXPORT void TPKInfoTooltipSetDimming(UIWindow * _Nullable window, CGFloat opacity);
 
 @interface TPKInfoButton : UIButton
 

@@ -29,7 +29,7 @@
 "switch_keep_live_feed_playing" = "Keep Live Feed Playing";
 "switch_hide_followed_recaps" = "Hide From Channels You Follow";
 "section_tab_bar" = "Tab Bar & Launch";
-"chat_highlights_title" = "Chat Banners";
+"chat_highlights_title" = "Hide Chat Banners";
 "chat_highlights_pinned" = "Pinned Messages";
 "chat_highlights_hype_train" = "Hype Trains";
 "chat_highlights_prediction" = "Predictions";
@@ -39,9 +39,6 @@
 "tab_bar_header_launch" = "Launch Page";
 "tab_bar_header_visible" = "Visible Tabs";
 "tab_bar_header_hidden" = "Hidden Tabs";
-"tab_bar_liquid_glass" = "Liquid Glass";
-"desc_liquid_glass" = "Makes the tab bar float and changes the appearance of some buttons in Twitch.";
-"tab_bar_liquid_glass_restart" = "Close Twitch completely and reopen it to apply the Liquid Glass setting.";
 "tab_bar_subpage" = "Page to Open";
 "tab_bar_hide" = "Hide";
 "tab_bar_choose_launch" = "Choose as launch page";
@@ -77,7 +74,7 @@
 "player_gestures_dead_zone_message" = "Minimum distance before the gesture takes effect.";
 "player_gestures_volume_format" = "Volume: %.0f%%";
 "player_gestures_brightness_format" = "Brightness: %.0f%%";
-"switch_orientation_lock_button" = "Rotation lock button";
+"switch_orientation_lock_button" = "Rotation Lock";
 "orientation_mode_disabled" = "Disabled";
 "orientation_mode_manual" = "Manual";
 "orientation_mode_auto_left" = "Automatic left";
@@ -214,6 +211,14 @@
 "error_missing_favorites_key" = "Key \"ui.emote_menu.favorites\" not found.\nMake sure this is a genuine 7TV PC export.";
 "error_no_favorites_in_file" = "This file doesn't contain any favorited 7TV emotes.";
 "empty_no_favorites" = "No favorites yet.";
+"emote_card_favorite_add" = "Add to favorites";
+"emote_card_favorite_remove" = "Remove from favorites";
+"emote_card_global" = "%@ global emote";
+"emote_card_channel" = "%@ channel emote";
+"emote_card_shared" = "Shared %@ emote";
+"emote_card_set" = "%@ emote · Emote set";
+"emote_card_provider" = "%@ emote";
+"emote_card_third_party" = "Third-party emote";
 "favorites_count_format" = "%lu favorited emote(s)";
 "alert_clear_favorites_title" = "Clear favorites";
 "alert_clear_favorites_message" = "Remove %lu favorited emotes?";

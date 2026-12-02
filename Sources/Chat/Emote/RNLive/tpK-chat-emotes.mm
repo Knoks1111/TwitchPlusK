@@ -8,6 +8,11 @@
 #include <functional>
 #include <charconv>
 #include <cstdint>
+#include <cmath>
+#define JSI_EXPORT __attribute__((visibility("hidden")))
+#include <jsi/jsi.h>
+
+namespace jsi = facebook::jsi;
 
 // IRC ranges count Unicode code points, not UTF-8 bytes or UTF-16 units.
 namespace TPKChatIRC {
@@ -36,6 +41,34 @@ static bool Decode(const std::string &s, size_t &offset, uint32_t &c) {
     }
     return c >= (count == 1 ? 0x80u : count == 2 ? 0x800u : 0x10000u) &&
         c <= 0x10ffff && !(c >= 0xd800 && c <= 0xdfff);
+}
+
+using Positions = std::vector<std::pair<size_t, size_t>>;
+
+template <typename Match>
+static bool MatchEmotes(const std::string &body, const std::string &channel, const std::string &room,
+                        const Positions &occupied, const Resolve &resolve, Match match) {
+    size_t offset = 0, codepoint = 0, tokenByte = 0, tokenPoint = 0;
+    bool token = false;
+    auto finish = [&] {
+        if (!token) return;
+        token = false;
+        for (const auto &range : occupied)
+            if (tokenPoint <= range.second && codepoint > range.first) return;
+        std::string id = resolve(channel, room, body.substr(tokenByte, offset-tokenByte));
+        if (!id.empty()) match(id, tokenPoint, codepoint - 1);
+    };
+    while (offset < body.size()) {
+        size_t before = offset;
+        uint32_t c;
+        if (!Decode(body, offset, c)) return false;
+        if (Space(c)) {
+            size_t after = offset; offset = before; finish(); offset = after;
+        } else if (!token) { token = true; tokenByte = before; tokenPoint = codepoint; }
+        ++codepoint;
+    }
+    finish();
+    return true;
 }
 static std::string Line(const std::string &line, const Resolve &resolve) {
     if (line.empty() || line.size() > 65536 || line[0] != '@') return line;
@@ -70,7 +103,7 @@ static std::string Line(const std::string &line, const Resolve &resolve) {
         } else if (tag.compare(0, 8, "room-id=") == 0) room = tag.substr(8);
         start = end + 1;
     }
-    std::vector<std::pair<size_t, size_t>> occupied;
+    Positions occupied;
     for (size_t start = 0; start < emotes.size();) {
         size_t end = emotes.find('/', start);
         if (end == std::string::npos) end = emotes.size();
@@ -89,28 +122,10 @@ static std::string Line(const std::string &line, const Resolve &resolve) {
     // ACTION positions are relative to the displayed body, as in native parsePrivmsgLine.
     if (body.compare(0, 8, "\001ACTION ") == 0 && body.back() == '\001') body = body.substr(8, body.size()-9);
     std::string additions;
-    size_t offset = 0, codepoint = 0, tokenByte = 0, tokenPoint = 0;
-    bool token = false;
-    auto finish = [&] {
-        if (!token) return;
-        token = false;
-        for (const auto &range : occupied)
-            if (tokenPoint <= range.second && codepoint > range.first) return;
-        std::string id = resolve(channel, room, body.substr(tokenByte, offset-tokenByte));
-        if (id.empty()) return;
+    if (!MatchEmotes(body, channel, room, occupied, resolve, [&](const std::string &id, size_t first, size_t last) {
         if (!additions.empty()) additions += '/';
-        additions += id + ':' + std::to_string(tokenPoint) + '-' + std::to_string(codepoint-1);
-    };
-    while (offset < body.size()) {
-        size_t before = offset;
-        uint32_t c;
-        if (!Decode(body, offset, c)) return line;
-        if (Space(c)) {
-            size_t after = offset; offset = before; finish(); offset = after;
-        } else if (!token) { token = true; tokenByte = before; tokenPoint = codepoint; }
-        ++codepoint;
-    }
-    finish();
+        additions += id + ':' + std::to_string(first) + '-' + std::to_string(last);
+    })) return line;
     if (additions.empty()) return line;
     if (!emotes.empty()) additions = emotes + '/' + additions;
     std::string result = line;
@@ -143,6 +158,35 @@ static BOOL ProviderURL(NSURL *url) {
 - (NSURL *)url;
 @end
 
+static TPKChatIRC::Resolve TPKChatEmoteResolver(void) {
+    TPKManager *manager = TPKManager.sharedManager;
+    NSString *login = manager.currentChannelName.lowercaseString, *channelID = manager.currentChannelTwitchID;
+    TPKEmoteCatalog *catalog = TPKEmoteCatalog.sharedCatalog;
+    NSInteger resolution = TPKChatAppearanceConfig.sharedConfig.emoteImageResolution;
+    NSMutableDictionary<NSString *, NSString *> *resolved = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSNumber *, NSString *> *providerChannels = [NSMutableDictionary dictionary];
+    return [=](const std::string &channel, const std::string &room, const std::string &word) {
+        NSString *target = [NSString stringWithUTF8String:channel.c_str()];
+        NSString *roomID = [NSString stringWithUTF8String:room.c_str()];
+        if (!login.length || ![login isEqualToString:target.lowercaseString] ||
+            (roomID.length && ![channelID isEqualToString:roomID])) return std::string();
+        NSString *name = [[NSString alloc] initWithBytes:word.data() length:word.size() encoding:NSUTF8StringEncoding];
+        if (resolved[name]) return std::string(resolved[name].UTF8String);
+        TPKEmoteDescriptor *emote = [catalog resolveEmoteNamed:name];
+        if (!emote) return std::string();
+        if (emote.sectionKind != TPKEmoteSectionKindGlobal) {
+            NSNumber *provider = @(emote.provider);
+            if (!providerChannels[provider]) providerChannels[provider] = [catalog snapshotForProvider:emote.provider].channelID ?: @"";
+            if (![providerChannels[provider] isEqualToString:channelID]) return std::string();
+        }
+        NSURL *image = [emote imageURLForResolution:resolution];
+        if (!ProviderURL(image) || image.absoluteString.length > 1024) return std::string();
+        NSString *identifier = TPKChatEmoteIdentifier(image, emote.nativeSize);
+        resolved[name] = identifier;
+        return std::string(identifier.UTF8String);
+    };
+}
+
 id TPKChatEmotesReceive(id socket, id message) {
     @autoreleasepool {
     if (!TPKChatAppearanceConfig.sharedConfig.nativeEmotesEnabled) return message;
@@ -155,36 +199,115 @@ id TPKChatEmotesReceive(id socket, id message) {
     if (!text.length) return message;
     NSData *bytes = [text dataUsingEncoding:NSUTF8StringEncoding];
     std::string original((const char *)bytes.bytes, bytes.length);
-    TPKManager *manager = TPKManager.sharedManager;
-    NSString *login = manager.currentChannelName.lowercaseString, *channelID = manager.currentChannelTwitchID;
-    TPKEmoteCatalog *catalog = TPKEmoteCatalog.sharedCatalog;
-    NSInteger resolution = TPKChatAppearanceConfig.sharedConfig.emoteImageResolution;
-    NSMutableDictionary<NSString *, NSString *> *resolved = [NSMutableDictionary dictionary];
-    NSMutableDictionary<NSNumber *, NSString *> *providerChannels = [NSMutableDictionary dictionary];
     @try {
-        std::string enriched = TPKChatIRC::Frame(original, [&](const std::string &channel, const std::string &room, const std::string &word) {
-            NSString *target = [NSString stringWithUTF8String:channel.c_str()];
-            NSString *roomID = [NSString stringWithUTF8String:room.c_str()];
-            if (!login.length || ![login isEqualToString:target.lowercaseString] ||
-                (roomID.length && ![channelID isEqualToString:roomID])) return std::string();
-            NSString *name = [[NSString alloc] initWithBytes:word.data() length:word.size() encoding:NSUTF8StringEncoding];
-            if (resolved[name]) return std::string(resolved[name].UTF8String);
-            TPKEmoteDescriptor *emote = [catalog resolveEmoteNamed:name];
-            if (!emote) return std::string();
-            if (emote.sectionKind != TPKEmoteSectionKindGlobal) {
-                NSNumber *provider = @(emote.provider);
-                if (!providerChannels[provider]) providerChannels[provider] = [catalog snapshotForProvider:emote.provider].channelID ?: @"";
-                if (![providerChannels[provider] isEqualToString:channelID]) return std::string();
-            }
-            NSURL *image = [emote imageURLForResolution:resolution];
-            if (!ProviderURL(image) || image.absoluteString.length > 1024) return std::string();
-            NSString *identifier = TPKChatEmoteIdentifier(image, emote.nativeSize);
-            resolved[name] = identifier;
-            return std::string(identifier.UTF8String);
-        });
+        std::string enriched = TPKChatIRC::Frame(original, TPKChatEmoteResolver());
         if (enriched == original) return message;
         NSData *data = [NSData dataWithBytes:enriched.data() length:enriched.size()];
         return binary ? data : [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
     } @catch (__unused NSException *exception) { return message; }
     }
+}
+
+static const char *localEmotesAdapter = R"TPKOWN(
+(function (enrich) {
+  const prototype = __r(3682).TMICommands?.prototype;
+  const original = prototype?.raiseChatOrAction;
+  if (typeof original !== 'function') return false;
+  if (original.tpkLocalEmotes) return true;
+
+  function addEmotes(event) {
+    const message = event?.message, user = message?.user, emotes = user?.emotes;
+    if (event?.sentByCurrentUser !== true || typeof event.channel !== 'string' ||
+        typeof message?.body !== 'string' || !emotes || typeof emotes !== 'object') return event;
+    const positions = [];
+    for (const range of Object.values(emotes)) {
+      if (!Number.isSafeInteger(range?.startIndex) || !Number.isSafeInteger(range?.endIndex)) return event;
+      positions.push(range.startIndex, range.endIndex);
+    }
+    const added = enrich(message.body, event.channel, positions);
+    if (!added) return event;
+    return {...event, message: {...message, user: {...user, emotes: {...emotes, ...added}}}};
+  }
+
+  function raiseChatOrAction(...args) {
+    const events = this.events, raise = events?.raise;
+    if (typeof raise !== 'function') return original.apply(this, args);
+    const scoped = Object.create(this, {events: {value: Object.create(events, {raise: {value: function (type, event, ...rest) {
+      if (type === 'chat' || type === 'action') {
+        try { event = addEmotes(event); } catch (_) {}
+      }
+      return raise.call(events, type, event, ...rest);
+    }}})}});
+    return original.apply(scoped, args);
+  }
+  raiseChatOrAction.tpkLocalEmotes = true;
+  prototype.raiseChatOrAction = raiseChatOrAction;
+  return prototype.raiseChatOrAction === raiseChatOrAction;
+})
+)TPKOWN";
+
+static void TPKLogLocalEmotesOnce(BOOL &logged, NSString *message) {
+    TPKManager *manager = TPKManager.sharedManager;
+    if (logged || !manager.logsEnabled || !manager.logChat) return;
+    logged = YES;
+    [manager log:@"[Chat] 🧪 Native chat: %@", message];
+}
+
+bool TPKChatLocalEmotesInstall(jsi::Runtime &runtime) {
+    try {
+        auto install = runtime.evaluateJavaScript(std::make_shared<jsi::StringBuffer>(localEmotesAdapter),
+                                                  "twitchplusk-chat-local-emotes.js");
+        if (!install.isObject()) return false;
+        auto installer = std::move(install).getObject(runtime);
+        if (!installer.isFunction(runtime)) return false;
+        auto enrich = jsi::Function::createFromHostFunction(runtime,
+            jsi::PropNameID::forAscii(runtime, "addLocalEmoteRanges"), 3,
+            [loggedSend = NO, loggedMatch = NO](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args,
+                                               size_t count) mutable -> jsi::Value {
+                if (count != 3 || !args[0].isString() || !args[1].isString() || !args[2].isObject())
+                    return jsi::Value::undefined();
+                @autoreleasepool {
+                    if (!TPKChatAppearanceConfig.sharedConfig.nativeEmotesEnabled) return jsi::Value::undefined();
+                    @try {
+                        TPKLogLocalEmotesOnce(loggedSend, @"outgoing chat event received");
+                        auto body = args[0].getString(rt).utf8(rt);
+                        auto channel = args[1].getString(rt).utf8(rt);
+                        if (!channel.empty() && channel.front() == '#') channel.erase(0, 1);
+                        auto ranges = args[2].getObject(rt);
+                        if (body.empty() || body.size() > 65536 || !ranges.isArray(rt)) return jsi::Value::undefined();
+                        auto flat = std::move(ranges).getArray(rt);
+                        const size_t size = flat.size(rt);
+                        if (size % 2 || size > 256) return jsi::Value::undefined();
+                        TPKChatIRC::Positions occupied;
+                        for (size_t i = 0; i < size; i += 2) {
+                            auto first = flat.getValueAtIndex(rt, i);
+                            auto last = flat.getValueAtIndex(rt, i + 1);
+                            if (!first.isNumber() || !last.isNumber()) return jsi::Value::undefined();
+                            const double lo = first.getNumber(), hi = last.getNumber();
+                            if (!(lo >= 0 && lo <= hi && hi < body.size()) ||
+                                std::trunc(lo) != lo || std::trunc(hi) != hi) return jsi::Value::undefined();
+                            occupied.emplace_back(static_cast<size_t>(lo), static_cast<size_t>(hi));
+                        }
+                        jsi::Object additions(rt);
+                        bool found = false;
+                        const bool valid = TPKChatIRC::MatchEmotes(body, channel, "", occupied, TPKChatEmoteResolver(),
+                            [&](const std::string &id, size_t first, size_t last) {
+                                jsi::Object range(rt);
+                                range.setProperty(rt, "startIndex", static_cast<double>(first));
+                                range.setProperty(rt, "endIndex", static_cast<double>(last));
+                                range.setProperty(rt, "id", jsi::String::createFromUtf8(rt, id));
+                                additions.setProperty(rt, std::to_string(first).c_str(), std::move(range));
+                                found = true;
+                            });
+                        if (valid && found) {
+                            TPKLogLocalEmotesOnce(loggedMatch, @"outgoing chat emote ranges added");
+                            return std::move(additions);
+                        }
+                    } @catch (__unused NSException *exception) {}
+                    return jsi::Value::undefined();
+                }
+            });
+        auto result = std::move(installer).getFunction(runtime).call(runtime, enrich);
+        return result.isBool() && result.getBool();
+    } catch (...) { return false; }
 }

@@ -2,6 +2,40 @@
 
 This file keeps the cumulative release history of TwitchPlusK, with the newest release listed first.
 
+## [2.0.6] (Twitch 32.3) - 2026-12-02
+
+### Added
+
+- Added support for Twitch 32.3.
+
+- Third-party emotes now render in messages you send in React Native live chat.
+
+- Tap a third-party emote in React Native live chat to open its native card, preview it, check its provider and origin, or manage its favorite status.
+
+### Changed
+
+- Redesigned player feedback for volume, brightness, and rotation lock, with adaptive sizing and Liquid Glass on supported iOS versions.
+
+- Removed a repetitive text-entry warning from the emote picker logs.
+
+- Renamed the settings to “Hide Chat Banners” and “Rotation Lock” for clarity.
+
+### Fixes
+
+- Improved chat banner filtering across network paths, including Hype Trains.
+
+- Fixed OLED backgrounds for settings tooltips.
+
+- Fixed gray backgrounds in OLED mode on native sheets, including emote cards and the video quality menu.
+
+- Fixed the black gap behind the tab bar on the React Native Home feed.
+
+- Fixed the double outline on the settings back button by using the native button on iOS 26 and later.
+
+### Deleted
+
+- Removed the Liquid Glass toggle because Twitch now enables Liquid Glass by default.
+
 ## [2.0.5] (Twitch 32.0) - 2026-11-29
 
 ### Added

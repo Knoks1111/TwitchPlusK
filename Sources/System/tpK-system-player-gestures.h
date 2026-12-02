@@ -31,12 +31,6 @@ void tpk_setPlayerGesturesDeadZone(NSInteger deadZone);
 
 void tpk_notePlayerGestureWindow(UIWindow *window);
 
-// Shows the shared player HUD.
-void tpk_showPlayerGestureOverlayWithTint(UIView *geometryView,
-                                           NSString *text,
-                                           NSString *iconName,
-                                           UIColor *iconTintColor);
-
 // Returns the player geometry view used by gestures.
 UIView *tpk_playerGestureGeometryViewForControls(UIView *controlsView);
 

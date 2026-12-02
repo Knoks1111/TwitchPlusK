@@ -15,13 +15,13 @@ public:
     const uint8_t *data() const override { return (const uint8_t *)text.data(); }
 };
 
-// Exact Twitch 32.0 bundle admission is enforced by the shared chat runtime.
+// Exact bundle admission is enforced by the shared chat runtime.
 static const char *deletedAdapter = R"TPKDELETED(
 (function () {
   if (globalThis.__TPKNativeDeleted) return true;
-  const reactModule = __r(72), React = reactModule.default || reactModule, RN = __r(5);
-  const stores = __r(3486), Client = __r(3488).LibraryTmiClient;
-  const rows = __r(4710), bodies = __r(3667);
+  const reactModule = __r(74), React = reactModule.default || reactModule, RN = __r(5);
+  const stores = __r(3564), Client = __r(3566).LibraryTmiClient;
+  const rows = __r(4827), bodies = __r(3752);
   if (!Client || typeof Client.prototype.onModeration !== 'function' ||
       typeof Client.prototype.onLine !== 'function' || typeof stores.useChatSelector !== 'function' ||
       !rows.ChatLine || !bodies.MessageBody) return false;

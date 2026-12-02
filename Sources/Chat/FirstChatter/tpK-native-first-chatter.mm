@@ -16,11 +16,11 @@ public:
     const uint8_t *data() const override { return (const uint8_t *)text.data(); }
 };
 
-// Called only by the runtime adapter admitted for the exact Twitch 32.0 bundle.
+// Called only by the runtime adapter admitted for the exact approved Twitch bundle.
 static const char *firstChatterAdapter = R"TPKFIRST(
 (function () {
   if (globalThis.__TPKNativeFirstChatter) return true;
-  const module = __r(4710), reactModule = __r(72), React = reactModule.default || reactModule, RN = __r(5);
+  const module = __r(4827), reactModule = __r(74), React = reactModule.default || reactModule, RN = __r(5);
   const original = module.ChatLine;
   if (!original || typeof React.createElement !== 'function') return false;
   const listeners = new Set();

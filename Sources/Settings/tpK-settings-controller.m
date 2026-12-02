@@ -28,7 +28,7 @@
 #import "Adblock/Proxy/tpK-adblock-proxy-status.h"
 #import "Settings/tpK-hook-diagnostics.h"
 #import "Settings/tpK-settings-transfer.h"
-#import "UI/tpK-info-tooltip.h"
+#import "UI/tpK-ui-feedback.h"
 #import "UI/tpK-oled-mode.h"
 #import "Adblock/Vaft/tpK-adblock-vaft.h"
 #import <objc/runtime.h>
@@ -597,8 +597,7 @@ static BOOL TPKSettingsUsesClassicUIKit(void) {
     static BOOL classic;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        classic = !tpk_tabLiquidGlassAvailable() ||
-            [[NSBundle.mainBundle objectForInfoDictionaryKey:@"UIDesignRequiresCompatibility"] boolValue];
+        classic = !tpk_usesNativeLiquidGlass();
     });
     return classic;
 }
@@ -1069,7 +1068,8 @@ static void TPKRoundSettingsCell(UITableView *tableView, UITableViewCell *cell, 
     self.navigationItem.standardAppearance = TPKSettingsBackAppearance(bar.standardAppearance);
     self.navigationItem.scrollEdgeAppearance = TPKSettingsBackAppearance(bar.scrollEdgeAppearance ?: bar.standardAppearance);
     self.navigationItem.compactAppearance = TPKSettingsBackAppearance(bar.compactAppearance ?: bar.standardAppearance);
-    if (!self.navigationItem.leftBarButtonItem) {
+    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion < 26 &&
+        !self.navigationItem.leftBarButtonItem) {
         UIButton *back = [UIButton buttonWithType:UIButtonTypeCustom];
         back.frame = CGRectMake(0, 0, 44, 44);
         [back setImage:TPKSettingsBackIndicator() forState:UIControlStateNormal];
@@ -4572,7 +4572,7 @@ typedef NS_ENUM(NSInteger, TPKTabBarSettingsSection) {
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
     if (section == TPKTabBarSettingsSectionLaunch)
-        return 1 + ([self tpk_hasSubpage] ? 1 : 0) + (tpk_tabLiquidGlassAvailable() ? 1 : 0);
+        return 1 + ([self tpk_hasSubpage] ? 1 : 0);
     return section == TPKTabBarSettingsSectionVisible ? self.visibleTabs.count : self.hiddenTabs.count;
 }
 
@@ -4653,11 +4653,6 @@ typedef NS_ENUM(NSInteger, TPKTabBarSettingsSection) {
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
-    if (ip.section == TPKTabBarSettingsSectionLaunch && tpk_tabLiquidGlassAvailable() &&
-        ip.row == ([self tpk_hasSubpage] ? 2 : 1)) {
-        return TPKSwitchCell(L(@"tab_bar_liquid_glass"), @"sparkles", TPKAccent(),
-            tpk_tabLiquidGlassEnabled(), self, @selector(toggleLiquidGlass:), @"desc_liquid_glass");
-    }
     if (ip.section == TPKTabBarSettingsSectionLaunch && ip.row == 0) return [self tpk_previewCell];
     UITableViewCellStyle style = ip.section == TPKTabBarSettingsSectionLaunch ?
         UITableViewCellStyleValue1 : UITableViewCellStyleDefault;
@@ -4704,18 +4699,6 @@ typedef NS_ENUM(NSInteger, TPKTabBarSettingsSection) {
     TPKLaunchDestination current = tpk_launchDestination();
     tpk_setLaunchDestination(tpk_launchDestinationTab(current) == item ? current : TPKDefaultDestinationForTab(item));
     [self tpk_reloadTabs];
-}
-
-- (void)toggleLiquidGlass:(UISwitch *)sender {
-    tpk_setTabLiquidGlassEnabled(sender.isOn);
-    UIAlertController *alert = [UIAlertController
-        alertControllerWithTitle:L(@"oled_restart_title")
-                         message:L(@"tab_bar_liquid_glass_restart")
-                  preferredStyle:UIAlertControllerStyleAlert];
-    alert.view.tintColor = TPKAccent();
-    [alert addAction:[UIAlertAction actionWithTitle:L(@"common_ok")
-        style:UIAlertActionStyleDefault handler:nil]];
-    TPKPresentAlert(self, alert);
 }
 
 - (void)openTabPagePicker:(UIView *)anchor {

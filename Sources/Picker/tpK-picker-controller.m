@@ -975,7 +975,6 @@ static const CGFloat kTPKPickerAvatarDiameter = 22.0;
             [bfs addObjectsFromArray:v.subviews];
             if ([v isKindOfClass:[UITextView class]]) {
                 self.emotePickerTextEntryView = (UITextView *)v;
-                [[TPKManager sharedManager] log:@"⚠️ TextEntryView UITextView: %@", NSStringFromClass([v class])];
                 break;
             }
         }

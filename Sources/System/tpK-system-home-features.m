@@ -3,6 +3,7 @@
 #import "Localization/tpK-localization-manager.h"
 #import "System/tpK-system-player-controls.h"
 #import "System/tpK-system-player-gestures.h"
+#import "UI/tpK-ui-feedback.h"
 #import <objc/message.h>
 #import "System/tpK-system-tab-and-launch.h"
 #import "Adblock/tpK-adblock-runtime.h"
@@ -529,10 +530,9 @@ static void tpk_setOrientationLock(UIWindow *window, UIInterfaceOrientation targ
     if (feedback) {
         BOOL locked = tpk_isOrientationLocked();
         UIView *geometry = tpk_playerOrientationGeometryView(s_orientationHost);
-        UIColor *tint = locked ? [UIColor colorWithRed:0.55 green:0.25 blue:0.95 alpha:1] : UIColor.whiteColor;
-        if (geometry) tpk_showPlayerGestureOverlayWithTint(geometry,
+        if (geometry) TPKInfoTooltipShow(geometry,
             locked ? L(@"lock_locked") : L(@"lock_unlocked"),
-            locked ? @"lock.rotation" : @"lock.rotation.open", tint);
+            locked ? @"lock.rotation" : @"lock.rotation.open", 0);
     }
 }
 

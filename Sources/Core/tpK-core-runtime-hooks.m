@@ -402,6 +402,7 @@ static BOOL tpk_try_swizzle_apollo_gql(void) {
         s_tpkApolloGQLSwizzled = YES;
         tpk_swizzle(apolloClass, [NSObject class], dataOriginal, dataReplacement);
         tpk_swizzle(apolloClass, [NSObject class], completionOriginal, completionReplacement);
+        TPKChatHighlightsInstallApollo(apolloClass);
         if (vodReady) atomic_store(&s_tpkNetworkDelegatesReady, true);
         return YES;
     }
@@ -713,7 +714,6 @@ static void tpk_setupChannelResolverBindings(void) {
 
 __attribute__((constructor))
 static void TwitchTPKInit(void) {
-    tpk_applyTabLiquidGlassAtLaunch();
     tpk_setupChannelResolverBindings();
     TPKChannelResolverSetup();
 

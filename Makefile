@@ -3,7 +3,7 @@
 # ============================================================
 
 ARCHS = arm64
-TWITCHPLUSK_VERSION = 2.0.5
+TWITCHPLUSK_VERSION = 2.0.6
 TARGET = iphone:clang:16.5:14.0
 
 include $(THEOS)/makefiles/common.mk
@@ -40,6 +40,7 @@ TwitchPlusK_FILES = \
     Sources/Chat/Emote/UIKit/LegacyLive/tpK-chat-legacy-emotes.m \
     Sources/Chat/Emote/UIKit/tpK-chat-uikit-emote-size.m \
     Sources/Chat/Emote/RNLive/tpK-chat-emote-size.mm \
+    Sources/Chat/Emote/RNLive/tpK-chat-emote-card.mm \
     Sources/Chat/Emote/RNLive/tpK-chat-emote-animation.m \
     Sources/Chat/FirstChatter/tpK-native-first-chatter.mm \
     Sources/Chat/Appearance/tpK-chat-event-appearance.m \
@@ -61,7 +62,7 @@ TwitchPlusK_FILES = \
     Sources/System/tpK-system-tab-and-launch.m \
     Sources/System/tpK-system-autoclaim.m \
     Sources/System/tpK-system-update-checker.m \
-    Sources/UI/tpK-info-tooltip.m \
+    Sources/UI/tpK-ui-feedback.m \
     Sources/UI/tpK-oled-mode.m
 
 # ── Options de compilation ──
@@ -72,6 +73,8 @@ Sources/Adblock/Vaft/TwitchAdBlock.c_CFLAGS = -fblocks
 Sources/Adblock/Vaft/TASDiagnostics.c_CFLAGS = -x objective-c -fno-objc-arc -fblocks
 Sources/Chat/tpK-chat-runtime.mm_CFLAGS = -std=c++17 -I$(THEOS_PROJECT_DIR)/Sources/Chat/JSI
 Sources/Chat/Emote/RNLive/tpK-chat-emote-size.mm_CFLAGS = -std=c++17 -I$(THEOS_PROJECT_DIR)/Sources/Chat/JSI
+Sources/Chat/Emote/RNLive/tpK-chat-emote-card.mm_CFLAGS = -std=c++17 -I$(THEOS_PROJECT_DIR)/Sources/Chat/JSI
+Sources/Chat/Emote/RNLive/tpK-chat-emotes.mm_CFLAGS = -std=c++17 -I$(THEOS_PROJECT_DIR)/Sources/Chat/JSI
 Sources/Chat/FirstChatter/tpK-native-first-chatter.mm_CFLAGS = -std=c++17 -I$(THEOS_PROJECT_DIR)/Sources/Chat/JSI
 Sources/Chat/DeletedMessages/tpK-native-deleted-messages.mm_CFLAGS = -std=c++17 -I$(THEOS_PROJECT_DIR)/Sources/Chat/JSI
 

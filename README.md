@@ -72,7 +72,7 @@ Full CHANGELOG : [CHANGELOG.md](https://github.com/Knoks1111/TwitchPlusK/blob/ma
 
 | Twitch | iOS | Device | Installation |
 | --- | --- | --- | --- |
-| 32.0 | 27.2 | iPhone 12 | Sideloaded |
+| 32.3 | 27.2 | iPhone 12 | Sideloaded |
 
 ## Install
 

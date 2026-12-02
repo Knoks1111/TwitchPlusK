@@ -31,10 +31,7 @@ TPKLaunchDestination tpk_launchDestination(void);
 void tpk_setLaunchDestination(TPKLaunchDestination destination);
 NSInteger tpk_launchDestinationTab(TPKLaunchDestination destination);
 
-BOOL tpk_tabLiquidGlassAvailable(void);
-BOOL tpk_tabLiquidGlassEnabled(void);
-void tpk_setTabLiquidGlassEnabled(BOOL enabled);
-void tpk_applyTabLiquidGlassAtLaunch(void);
+BOOL tpk_usesNativeLiquidGlass(void);
 
 // YES = masqué.
 BOOL tpk_tabItemHidden(TPKTabItem item);

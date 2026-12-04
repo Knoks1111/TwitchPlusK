@@ -25,16 +25,9 @@ static TPKSelfTestState *tpk_TPKSelfTestStateShared(void) {
     return state;
 }
 
-static NSString *tpk_stUnique(void) { return NSUUID.UUID.UUIDString; }
-
 static NSString *tpk_stJSON(id object) {
     NSData *data = [NSJSONSerialization dataWithJSONObject:object options:0 error:NULL];
     return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-}
-
-static NSString *tpk_stPubSub(NSString *topic, NSDictionary *message) {
-    return tpk_stJSON(@{@"type": @"MESSAGE",
-                        @"data": @{@"topic": topic, @"message": tpk_stJSON(message)}});
 }
 
 static BOOL tpk_stContains(NSString *text, NSString *part) {

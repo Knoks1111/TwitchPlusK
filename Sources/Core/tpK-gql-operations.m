@@ -83,10 +83,6 @@ NSDictionary<NSString *, NSString *> *TPKGQLLearnedOperationContaining(NSString 
     return nil;
 }
 
-NSUInteger TPKGQLLearnedOperationCount(void) {
-    return [TPKGQLOperationStore shared].hashes.count;
-}
-
 NSArray<NSString *> *TPKGQLLearnedOperationNamesContaining(NSString *fragment) {
     NSMutableArray *names = [NSMutableArray array];
     for (NSString *name in [[TPKGQLOperationStore shared].hashes snapshot]) {

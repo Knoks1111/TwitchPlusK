@@ -8,7 +8,6 @@ NSString *_Nullable TPKGQLLearnedHash(NSString *operationName);
 
 NSDictionary<NSString *, NSString *> *_Nullable TPKGQLLearnedOperationContaining(NSString *fragment);
 
-NSUInteger TPKGQLLearnedOperationCount(void);
 
 NSArray<NSString *> *TPKGQLLearnedOperationNamesContaining(NSString *fragment);
 

@@ -2,8 +2,6 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-UIViewController *TPKMakePlusSettingsController(void);
-
 typedef NS_ENUM(NSInteger, TPKPlusSection) {
     TPKPlusSectionAccounts = 0,
     TPKPlusSectionChat,
@@ -14,9 +12,9 @@ typedef NS_ENUM(NSInteger, TPKPlusSection) {
     TPKPlusSectionCount,
 };
 
-// The Accounts / Chat / Player / Auto-claim / Backup / Diagnostics settings. Either a page of their own,
-// or some of these sections shown at the end of another settings page: the host gives the first
-// section index they take in its table and which sections, then forwards its table calls for them.
+// The Accounts / Chat / Player / Auto-claim / Backup / Diagnostics settings, shown as extra sections at the
+// end of the TwitchPlusK settings pages: the host gives the first section index they take in its table
+// and which sections, then forwards its table calls for them.
 @interface TPKPlusSettingsController : UITableViewController
 - (instancetype)initEmbeddedInHost:(UITableViewController *)host firstSection:(NSInteger)firstSection
                           sections:(NSArray<NSNumber *> *)sections;
@@ -30,7 +28,6 @@ typedef NS_ENUM(NSInteger, TPKPlusSection) {
 - (nullable UISwipeActionsConfiguration *)swipeForHostPath:(NSIndexPath *)indexPath;
 - (void)hostWillAppear;
 @end
-void TPKPresentPlusSettings(UIViewController *presenter);
 
 void TPKSettingsStyleTable(UITableView *tableView);
 UIColor *TPKSettingsCellBackground(void);

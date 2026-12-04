@@ -5,7 +5,6 @@
 
 NSString *const TPKGuardFeatureSevenTV = @"7TV";
 NSString *const TPKGuardFeatureLiveEvents = @"live events";
-NSString *const TPKGuardFeatureModeration = @"moderation lines";
 NSString *const TPKGuardFeatureAccounts = @"account switcher";
 
 // After this many caught errors a feature turns itself off until the app restarts.

@@ -4,7 +4,6 @@ NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT NSString *const TPKGuardFeatureSevenTV;
 FOUNDATION_EXPORT NSString *const TPKGuardFeatureLiveEvents;
-FOUNDATION_EXPORT NSString *const TPKGuardFeatureModeration;
 FOUNDATION_EXPORT NSString *const TPKGuardFeatureAccounts;
 
 BOOL TPKGuardTripped(NSString *feature);

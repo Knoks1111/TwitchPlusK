@@ -132,10 +132,6 @@ static NSString *tpk_healthAge(NSDate *date) {
 
 @implementation TPKPlusSettingsController
 
-- (instancetype)init {
-    return [super initWithStyle:UITableViewStyleInsetGrouped];
-}
-
 // Shown inside the main settings page: these sections start at `firstSection` of the host's table.
 - (instancetype)initEmbeddedInHost:(UITableViewController *)host firstSection:(NSInteger)firstSection
                           sections:(NSArray<NSNumber *> *)sections {
@@ -192,19 +188,6 @@ static NSString *tpk_healthAge(NSDate *date) {
     return [self tableView:self.tpk_table trailingSwipeActionsConfigurationForRowAtIndexPath:[self tpk_plusPath:ip]];
 }
 
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.title = L(@"plus_settings_title");
-    TPKSettingsStyleTable(self.tableView);
-    self.tableView.rowHeight = UITableViewAutomaticDimension;
-    self.tableView.estimatedRowHeight = 56;
-    if (self.navigationController.viewControllers.firstObject == self) {
-        self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
-            initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(tpk_close)];
-    }
-    [self tpk_commonSetup];
-}
-
 - (void)hostWillAppear {
     if (![self tpk_currentAccountSaved]) TPKAccountsRefresh();
     self.accounts = TPKSavedAccounts();
@@ -220,24 +203,11 @@ static NSString *tpk_healthAge(NSDate *date) {
     [table reloadSections:[self tpk_section:TPKPlusSectionAccounts] withRowAnimation:UITableViewRowAnimationNone];
 }
 
-- (void)tpk_close {
-    [self dismissViewControllerAnimated:YES completion:nil];
-}
-
-- (void)viewWillAppear:(BOOL)animated {
-    [super viewWillAppear:animated];
-    if (![self tpk_currentAccountSaved]) TPKAccountsRefresh();
-    self.accounts = TPKSavedAccounts();
-    [self.tableView reloadData];
-}
-
 - (void)tpk_healthChanged {
     UIViewController *shown = self.tpk_presenter;
     if (!shown.isViewLoaded || !shown.view.window) return;
     [self.tpk_table reloadSections:[self tpk_section:TPKPlusSectionHealth] withRowAnimation:UITableViewRowAnimationNone];
 }
-
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return TPKPlusSectionCount; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     switch (section) {
@@ -599,14 +569,3 @@ static UITableViewCell *tpk_accountRow(NSString *title, NSString *subtitle, UIIm
 
 @end
 
-UIViewController *TPKMakePlusSettingsController(void) {
-    return [TPKPlusSettingsController new];
-}
-
-void TPKPresentPlusSettings(UIViewController *presenter) {
-    UINavigationController *nav = [[UINavigationController alloc]
-        initWithRootViewController:[TPKPlusSettingsController new]];
-    nav.modalPresentationStyle = UIModalPresentationFormSheet;
-    nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    [presenter presentViewController:nav animated:YES completion:nil];
-}

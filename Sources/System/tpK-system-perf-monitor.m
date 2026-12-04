@@ -6,22 +6,12 @@
 #import "Core/tpK-core-manager.h"
 
 typedef struct {
-    _Atomic(uint64_t) chatMessages;
     _Atomic(uint64_t) mainLagMaxMs;
     _Atomic(uint64_t) mainLagOver100;
-    _Atomic(int64_t) liveChatViews;
     thread_t mainThread;
 } TPKPerfCounters;
 
 static TPKPerfCounters s_perf;
-
-void TPKPerfNoteChatMessage(void) {
-    atomic_fetch_add(&s_perf.chatMessages, 1);
-}
-
-void TPKPerfNoteChatViewAlive(BOOL alive) {
-    atomic_fetch_add(&s_perf.liveChatViews, alive ? 1 : -1);
-}
 
 static double tpk_perfFootprintMB(void) {
     task_vm_info_data_t info;

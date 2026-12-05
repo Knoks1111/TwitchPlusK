@@ -31,6 +31,10 @@ static NSArray<NSString *> *TPKSettingsTransferInternalPrefixes(void) {
         prefixes = @[
             @"tpk_cache_", @"tpk_cached_", @"tpk_channel_id_",
             @"tpk_runtime_",
+            // Saved accounts: this device's notification IDs and a pending switch, never shared in a file.
+            @"tpk_accounts_",
+            // Adblock proxy health state, re-learned on each device.
+            @"tpk_adblock_proxy_skips", @"tpk_adblock_proxy_dispatch",
             @"s7tv_cache_", @"s7tv_cached_", @"s7tv_channel_id_",
             @"s7tv_runtime_",
         ];

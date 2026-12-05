@@ -3,6 +3,9 @@
 #import "Core/tpK-core-manager.h"
 #import "Chat/FirstChatter/tpK-native-first-chatter.h"
 #import "Chat/DeletedMessages/tpK-native-deleted-messages.h"
+#import "Chat/PointsShop/tpK-native-points-shop.h"
+#import "Chat/SevenTV/tpK-7tv-paint-names.h"
+#import "Chat/SevenTV/tpK-7tv-native.h"
 #import "Settings/tpK-chat-appearance-config.h"
 #import "Localization/tpK-localization-manager.h"
 #import <CommonCrypto/CommonDigest.h>
@@ -108,6 +111,8 @@ static void Start(id self, SEL selector) {
         NativeInstallLog(TPKChatLocalEmotesInstall(runtime), @"local emotes adapter ready", @"unsupported local emotes export");
         NativeInstallLog(TPKNativeFirstChatterInstall(runtime), @"first-chatter adapter ready (native flag)", @"unsupported first-chatter export");
         NativeInstallLog(TPKNativeDeletedMessagesInstall(runtime), @"deleted-message adapter ready", @"unsupported deleted-message exports");
+        NativeInstallLog(TPKNativePointsShopInstall(runtime), @"points-shop adapter ready", @"unsupported points-shop export");
+        NativeInstallLog(TPKSevenTVPaintNamesInstall(runtime), @"7TV paint-names adapter ready", @"unsupported author-label export");
     });
 }
 
@@ -141,7 +146,8 @@ void TPKChatRuntimeSetup(void) {
         originalStart = (void (*)(id, SEL))method_setImplementation(start, (IMP)Start);
         originalLoad = (void (*)(id, SEL, id))method_setImplementation(load, (IMP)Load);
         originalInvalidate = (void (*)(id, SEL))method_setImplementation(invalidate, (IMP)Invalidate);
-        for (NSNotificationName name in @[TPKChatAppearanceConfigDidChangeNotification, TPKLanguageDidChangeNotification])
+        for (NSNotificationName name in @[TPKChatAppearanceConfigDidChangeNotification, TPKLanguageDidChangeNotification,
+                                          TPKSevenTVNativeDidChangeNotification])
             [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
                 usingBlock:^(NSNotification *notification) {
                     if (refreshPending) return;
@@ -155,6 +161,8 @@ void TPKChatRuntimeSetup(void) {
                             Evaluate(runtime, "!!(globalThis.__TPKEmoteSize && __TPKEmoteSize.refresh())");
                             Evaluate(runtime, "!!(globalThis.__TPKNativeFirstChatter && __TPKNativeFirstChatter.refresh())");
                             Evaluate(runtime, "!!(globalThis.__TPKNativeDeleted && __TPKNativeDeleted.refresh())");
+                            Evaluate(runtime, "!!(globalThis.__TPKPointsShop && __TPKPointsShop.refresh())");
+                            Evaluate(runtime, "!!(globalThis.__TPKPaintNames && __TPKPaintNames.refresh && __TPKPaintNames.refresh())");
                         });
                     });
                 }];

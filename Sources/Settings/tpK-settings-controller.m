@@ -2,6 +2,7 @@
 #import "System/tpK-system-chat-highlights.h"
 // TwitchPlusK settings UI.
 
+#import "Settings/tpK-plus-settings.h"
 #import "Settings/tpK-settings-controller.h"
 #import "Core/tpK-core-manager.h"
 #import "Core/tpK-channel-resolver.h"
@@ -1364,12 +1365,52 @@ static void tpk_settingsExchangeMethod(Class target, SEL originalSelector,
 
 // MARK: - TPKSettingsController  (Hub principal)
 
+// Extra sections (tpK-plus-settings) shown at the end of a settings page: Accounts on the main page,
+// Chat in Appearance, Player and Auto-claim in Content, Backup and Diagnostics in Advanced.
+static char kTPKExtraSectionsKey;
+static TPKPlusSettingsController *tpk_extraSections(UITableViewController *host, NSInteger firstSection,
+                                                    NSArray<NSNumber *> *sections) {
+    TPKPlusSettingsController *extra = objc_getAssociatedObject(host, &kTPKExtraSectionsKey);
+    if (!extra) {
+        extra = [[TPKPlusSettingsController alloc] initEmbeddedInHost:host firstSection:firstSection sections:sections];
+        objc_setAssociatedObject(host, &kTPKExtraSectionsKey, extra, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return extra;
+}
+// A section's note under it (grey, like the summary under the main page's first section).
+static UIView *tpk_extraFooter(NSString *text) {
+    UIView *container = [[UIView alloc] init];
+    if (!text.length) return container;
+    UILabel *note = [[UILabel alloc] init];
+    note.text = text;
+    note.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
+    note.textColor = TPKGray();
+    note.numberOfLines = 0;
+    note.translatesAutoresizingMaskIntoConstraints = NO;
+    [container addSubview:note];
+    [NSLayoutConstraint activateConstraints:@[
+        [note.leadingAnchor  constraintEqualToAnchor:container.leadingAnchor constant:16],
+        [note.trailingAnchor constraintEqualToAnchor:container.trailingAnchor constant:-16],
+        [note.topAnchor      constraintEqualToAnchor:container.topAnchor constant:6],
+        [note.bottomAnchor   constraintEqualToAnchor:container.bottomAnchor constant:-6],
+    ]];
+    return container;
+}
+static CGFloat tpk_extraFooterHeight(TPKPlusSettingsController *extra, NSInteger s, CGFloat otherwise) {
+    return [extra footerForHostSection:s].length ? UITableViewAutomaticDimension : otherwise;
+}
+
 typedef NS_ENUM(NSInteger, TPKHomeSection) {
     TPKHomeSectionMain     = 0,  // Apparence, Contenu, Adblock, Avancé
-    TPKHomeSectionLanguage = 1,
+    TPKHomeSectionAccounts = 1,  // saved accounts (tpK-plus-settings)
+    TPKHomeSectionLanguage = 2,
 };
 
 @implementation TPKSettingsController
+
+- (TPKPlusSettingsController *)tpk_extra {
+    return tpk_extraSections(self, TPKHomeSectionAccounts, @[@(TPKPlusSectionAccounts)]);
+}
 
 + (void)installTwitchSettingsIntegration {
     Class target = NSClassFromString(@"_TtC6Twitch25AccountMenuViewController");
@@ -1511,17 +1552,19 @@ typedef NS_ENUM(NSInteger, TPKHomeSection) {
 
 // Table view.
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 2; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return TPKHomeSectionLanguage + 1; }
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
     switch (s) {
         case TPKHomeSectionMain:     return 4; // Apparence / Contenu / Adblock / Avancé
         case TPKHomeSectionLanguage: return 3;
-        default: return 0;
+        default:
+            return [self.tpk_extra ownsSection:s] ? [self.tpk_extra rowsInHostSection:s] : 0;
     }
 }
 
 - (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip {
+    if ([self.tpk_extra ownsSection:ip.section]) return 60;   // same row height as Appearance / Content / Adblock / Advanced
     if (ip.section == TPKHomeSectionLanguage && (ip.row == 1 || ip.row == 2)) {
         return UITableViewAutomaticDimension;
     }
@@ -1536,16 +1579,20 @@ typedef NS_ENUM(NSInteger, TPKHomeSection) {
     switch (s) {
         case TPKHomeSectionMain:     return TPKSectionHeader(L(@"title_7tv_settings"), YES, nil);
         case TPKHomeSectionLanguage: return TPKSectionHeader(L(@"section_langue"), NO, nil);
-        default: return [[UIView alloc] init];
+        default:
+            if ([self.tpk_extra ownsSection:s]) return [self.tpk_extra headerForHostSection:s];
+            return [[UIView alloc] init];
     }
 }
 
 - (CGFloat)tableView:(UITableView *)tv heightForFooterInSection:(NSInteger)s {
+    if ([self.tpk_extra ownsSection:s]) return tpk_extraFooterHeight(self.tpk_extra, s, 8);
     return s == TPKHomeSectionMain ? UITableViewAutomaticDimension : 8;
 }
 
 // Read-only summary shown at the bottom of the main settings page.
 - (UIView *)tableView:(UITableView *)tv viewForFooterInSection:(NSInteger)s {
+    if ([self.tpk_extra ownsSection:s]) return tpk_extraFooter([self.tpk_extra footerForHostSection:s]);
     if (s != TPKHomeSectionMain) {
         UIView *v = [[UIView alloc] init];
         v.backgroundColor = [UIColor clearColor];
@@ -1588,11 +1635,13 @@ typedef NS_ENUM(NSInteger, TPKHomeSection) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    // Refresh emote counters when returning to the main page.
+    // Refresh emote counters (and saved accounts) when returning to the main page.
+    [self.tpk_extra hostWillAppear];
     [self.tableView reloadData];
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    if ([self.tpk_extra ownsSection:ip.section]) return [self.tpk_extra cellAtHostPath:ip];
 
     // Main sections: Appearance / Content / Adblock / Advanced.
     if (ip.section == TPKHomeSectionMain) {
@@ -1657,8 +1706,14 @@ typedef NS_ENUM(NSInteger, TPKHomeSection) {
         (seg.selectedSegmentIndex == 1) ? TPKLanguageEnglish : TPKLanguageFrench;
 }
 
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)tv
+    trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)ip {
+    return [self.tpk_extra ownsSection:ip.section] ? [self.tpk_extra swipeForHostPath:ip] : nil;
+}
+
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
+    if ([self.tpk_extra ownsSection:ip.section]) { [self.tpk_extra selectHostPath:ip]; return; }
 
     if (ip.section == TPKHomeSectionLanguage && ip.row == 1) {
         NSURL *url = [NSURL URLWithString:kTPKGitHubURL];
@@ -3300,6 +3355,12 @@ static NSString *TPKPickerOpeningModeTitle(NSString *mode) {
 
 @implementation TPKAppearancePageController
 
+// Extra sections at the end of this page (see tpk_extraSections).
+- (TPKPlusSettingsController *)tpk_extra {
+    if (self.pickerDimensionsOnly) return nil;
+    return tpk_extraSections(self, TPKAppearanceSectionCount, @[@(TPKPlusSectionChat)]);
+}
+
 - (instancetype)init {
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
     return self;
@@ -3343,9 +3404,10 @@ static NSString *TPKPickerOpeningModeTitle(NSString *mode) {
     return section >= 0 && section < (NSInteger)groups.count ? groups[section] : @[];
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return self.pickerDimensionsOnly ? 2 : TPKAppearanceSectionCount; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return (self.pickerDimensionsOnly ? 2 : TPKAppearanceSectionCount) + self.tpk_extra.sectionCount; }
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
+    if ([self.tpk_extra ownsSection:section]) return [self.tpk_extra rowsInHostSection:section];
     return [self tpk_rowsForSection:section].count;
 }
 
@@ -3354,6 +3416,7 @@ static NSString *TPKPickerOpeningModeTitle(NSString *mode) {
 }
 
 - (UIView *)tableView:(UITableView *)tv viewForHeaderInSection:(NSInteger)section {
+    if ([self.tpk_extra ownsSection:section]) return [self.tpk_extra headerForHostSection:section];
     if (self.pickerDimensionsOnly)
         return TPKSectionHeader(L(section == 0 ? @"picker_orientation_portrait" : @"picker_orientation_landscape"), NO, nil);
     NSArray<NSString *> *titles = @[@"section_interface", @"section_emotes", @"sizes_moderation_section_title",
@@ -3362,10 +3425,12 @@ static NSString *TPKPickerOpeningModeTitle(NSString *mode) {
 }
 
 - (CGFloat)tableView:(UITableView *)tv heightForFooterInSection:(NSInteger)s {
+    if ([self.tpk_extra ownsSection:s]) return tpk_extraFooterHeight(self.tpk_extra, s, 8);
     return 8;
 }
 
 - (UIView *)tableView:(UITableView *)tv viewForFooterInSection:(NSInteger)s {
+    if ([self.tpk_extra ownsSection:s]) return tpk_extraFooter([self.tpk_extra footerForHostSection:s]);
     // Resolution details are shown from the row info button.
     UIView *v = [[UIView alloc] init];
     v.backgroundColor = [UIColor clearColor];
@@ -3373,6 +3438,7 @@ static NSString *TPKPickerOpeningModeTitle(NSString *mode) {
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    if ([self.tpk_extra ownsSection:ip.section]) return [self.tpk_extra cellAtHostPath:ip];
     if (!self.pickerDimensionsOnly && ip.section == TPKAppearanceSectionEvents && ip.row > 0) {
         TPKChatEventGroup group = (TPKChatEventGroup)[self tpk_rowsForSection:ip.section][ip.row].integerValue;
         UITableViewCell *cell = TPKSwitchCell([TPKChatEventAppearance titleForGroup:group],
@@ -3481,6 +3547,7 @@ static NSString *TPKPickerOpeningModeTitle(NSString *mode) {
 
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
+    if ([self.tpk_extra ownsSection:ip.section]) { [self.tpk_extra selectHostPath:ip]; return; }
     if (!self.pickerDimensionsOnly && ip.section == TPKAppearanceSectionEvents) return;
     if (!self.pickerDimensionsOnly && ip.section == TPKAppearanceSectionInterface) {
         NSInteger row = [self tpk_rowsForSection:ip.section][ip.row].integerValue;
@@ -3967,6 +4034,11 @@ static NSArray<NSString *> *TPKTPKIDsFromPCFavorites(NSArray *rawFavorites) {
 
 @implementation TPKContentPageController
 
+// Extra sections at the end of this page (see tpk_extraSections).
+- (TPKPlusSettingsController *)tpk_extra {
+    return tpk_extraSections(self, 3, @[@(TPKPlusSectionPlayer), @(TPKPlusSectionAutoClaim)]);
+}
+
 - (instancetype)init {
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
     return self;
@@ -4024,9 +4096,10 @@ static NSArray<NSString *> *TPKTPKIDsFromPCFavorites(NSArray *rawFavorites) {
     });
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 3; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return (3) + self.tpk_extra.sectionCount; }
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
+    if ([self.tpk_extra ownsSection:s]) return [self.tpk_extra rowsInHostSection:s];
     if (s == TPKContentSectionFavorites) return 1;
     if (s == TPKContentSectionHome) return [self tpk_visibleHomeRows].count;
     if (s == TPKContentSectionPlayer) return [self tpk_visiblePlayerRows].count;
@@ -4034,6 +4107,7 @@ static NSArray<NSString *> *TPKTPKIDsFromPCFavorites(NSArray *rawFavorites) {
 }
 
 - (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip {
+    if ([self.tpk_extra ownsSection:ip.section]) return UITableViewAutomaticDimension;
     // Favorites row: title and export subtitle.
     if (ip.section == TPKContentSectionFavorites) return 60;
     return UITableViewAutomaticDimension;
@@ -4044,6 +4118,7 @@ static NSArray<NSString *> *TPKTPKIDsFromPCFavorites(NSArray *rawFavorites) {
 }
 
 - (UIView *)tableView:(UITableView *)tv viewForHeaderInSection:(NSInteger)s {
+    if ([self.tpk_extra ownsSection:s]) return [self.tpk_extra headerForHostSection:s];
     switch (s) {
         case TPKContentSectionFavorites: return TPKSectionHeader(L(@"section_favoris"), NO, nil);
         // Section details are available from the header info button.
@@ -4055,10 +4130,12 @@ static NSArray<NSString *> *TPKTPKIDsFromPCFavorites(NSArray *rawFavorites) {
 }
 
 - (CGFloat)tableView:(UITableView *)tv heightForFooterInSection:(NSInteger)s {
+    if ([self.tpk_extra ownsSection:s]) return tpk_extraFooterHeight(self.tpk_extra, s, 8);
     return 8;
 }
 
 - (UIView *)tableView:(UITableView *)tv viewForFooterInSection:(NSInteger)s {
+    if ([self.tpk_extra ownsSection:s]) return tpk_extraFooter([self.tpk_extra footerForHostSection:s]);
     // Section details are shown through header or row info buttons.
     UIView *v = [[UIView alloc] init];
     v.backgroundColor = [UIColor clearColor];
@@ -4066,6 +4143,7 @@ static NSArray<NSString *> *TPKTPKIDsFromPCFavorites(NSArray *rawFavorites) {
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    if ([self.tpk_extra ownsSection:ip.section]) return [self.tpk_extra cellAtHostPath:ip];
 
     if (ip.section == TPKContentSectionHome) {
         NSArray<NSNumber *> *visible = [self tpk_visibleHomeRows];
@@ -4223,6 +4301,7 @@ static NSArray<NSString *> *TPKTPKIDsFromPCFavorites(NSArray *rawFavorites) {
 
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
+    if ([self.tpk_extra ownsSection:ip.section]) { [self.tpk_extra selectHostPath:ip]; return; }
     if (ip.section == TPKContentSectionFavorites && ip.row == 0) {
         TPKFavoritesListController *favsVC = [[TPKFavoritesListController alloc] init];
         [self.navigationController pushViewController:favsVC animated:YES];
@@ -5471,6 +5550,11 @@ static NSArray<NSURL *> *TPKAdvancedKnownEmoteImageURLs(void) {
 
 @implementation TPKAdvancedPageController
 
+// Extra sections at the end of this page (see tpk_extraSections).
+- (TPKPlusSettingsController *)tpk_extra {
+    return tpk_extraSections(self, 4, @[@(TPKPlusSectionBackup), @(TPKPlusSectionHealth)]);
+}
+
 - (instancetype)init {
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
     return self;
@@ -5526,7 +5610,7 @@ static NSArray<NSURL *> *TPKAdvancedKnownEmoteImageURLs(void) {
                                           completion:applyCount];
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 4; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return (4) + self.tpk_extra.sectionCount; }
 
 // Sections: Tools, Transfer, Options and Logs.
 #define TPK_SECTION_TOOLS        0
@@ -5560,6 +5644,7 @@ typedef NS_ENUM(NSInteger, TPKLogsRow) {
 }
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
+    if ([self.tpk_extra ownsSection:s]) return [self.tpk_extra rowsInHostSection:s];
     switch (s) {
         case TPK_SECTION_TOOLS:    return 2;
         case TPK_SECTION_TRANSFER: return 2;
@@ -5574,6 +5659,7 @@ typedef NS_ENUM(NSInteger, TPKLogsRow) {
 }
 
 - (UIView *)tableView:(UITableView *)tv viewForHeaderInSection:(NSInteger)s {
+    if ([self.tpk_extra ownsSection:s]) return [self.tpk_extra headerForHostSection:s];
     switch (s) {
         case TPK_SECTION_TOOLS:    return TPKSectionHeader(L(@"section_tools"), NO, nil);
         case TPK_SECTION_TRANSFER: return TPKSectionHeader(L(@"section_settings_backup"), NO, nil);
@@ -5584,16 +5670,19 @@ typedef NS_ENUM(NSInteger, TPKLogsRow) {
 }
 
 - (CGFloat)tableView:(UITableView *)tv heightForFooterInSection:(NSInteger)s {
+    if ([self.tpk_extra ownsSection:s]) return tpk_extraFooterHeight(self.tpk_extra, s, 8);
     return 8;
 }
 
 - (UIView *)tableView:(UITableView *)tv viewForFooterInSection:(NSInteger)s {
+    if ([self.tpk_extra ownsSection:s]) return tpk_extraFooter([self.tpk_extra footerForHostSection:s]);
     UIView *v = [[UIView alloc] init];
     v.backgroundColor = [UIColor clearColor];
     return v;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    if ([self.tpk_extra ownsSection:ip.section]) return [self.tpk_extra cellAtHostPath:ip];
     TPKManager *mgr = [TPKManager sharedManager];
 
     // Tools: clear cache and hook diagnostics.
@@ -5846,6 +5935,7 @@ typedef NS_ENUM(NSInteger, TPKLogsRow) {
 
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
+    if ([self.tpk_extra ownsSection:ip.section]) { [self.tpk_extra selectHostPath:ip]; return; }
 
     if (ip.section == TPK_SECTION_TOOLS) {
         if (ip.row == TPK_TOOLS_ROW_CACHE) [self clearCache];
@@ -6103,3 +6193,15 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
 - (void)toggleLogEmoteProxy:(UISwitch *)sw { [TPKManager sharedManager].logEmoteProxy = sw.isOn; }
 
 @end
+
+
+void TPKSettingsStyleTable(UITableView *tableView) { TPKStyleTableView(tableView); }
+UIColor *TPKSettingsCellBackground(void) { return TPKCellBg(); }
+UITableViewCell *TPKSettingsNavCell(NSString *title, NSString *subtitle, NSString *sfName, UIColor *tint) {
+    return TPKNavCell(title, subtitle, sfName, tint, nil);
+}
+UITableViewCell *TPKSettingsSwitchCell(NSString *title, NSString *sfName, UIColor *tint, BOOL isOn,
+                                       id target, SEL action) {
+    return TPKSwitchCell(title, sfName, tint, isOn, target, action, nil);
+}
+UIView *TPKSettingsSectionHeader(NSString *title) { return TPKSectionHeader(title, NO, nil); }

@@ -4,6 +4,7 @@
 #import "Core/tpK-core-manager.h"
 #import "Emote/tpK-emote-catalog.h"
 #import "Settings/tpK-chat-appearance-config.h"
+#import "Chat/SevenTV/tpK-7tv-native.h"
 #import <objc/runtime.h>
 
 static const NSUInteger TPKVODLimit = 8 * 1024 * 1024;
@@ -154,7 +155,7 @@ static NSData *VODTransform(NSData *data, NSURLRequest *request, TPKChannelConte
 }
 
 NSData *TPKVODEmotesTransform(NSData *data, NSURLRequest *request) {
-    return VODTransform(data, request, TPKCurrentChannelContext());
+    return VODTransform(TPKSevenTVNativeTransformGQL(data, request), request, TPKCurrentChannelContext());
 }
 
 void TPKVODEmotesTrack(NSURLSessionTask *task, NSURLRequest *request) {
@@ -180,13 +181,13 @@ BOOL TPKVODEmotesReceive(NSURLSessionDataTask *task, NSData *data, void (^flush)
     if ([objc_getAssociatedObject(task, &bypassKey) boolValue]) return NO;
     NSMutableData *buffer = objc_getAssociatedObject(task, &bufferKey);
     NSURLRequest *request = objc_getAssociatedObject(task, &requestKey) ?: task.originalRequest ?: task.currentRequest;
-    if (!buffer && !VODOperations(request)) {
+    if (!buffer && !VODOperations(request) && !TPKSevenTVNativeWantsGQLRequest(request)) {
         objc_setAssociatedObject(task, &bypassKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return NO;
     }
     if (!buffer) {
         if (!objc_getAssociatedObject(task, &requestKey)) TPKVODEmotesTrack(task, request);
-        if (!TPKChatAppearanceConfig.sharedConfig.nativeEmotesEnabled) {
+        if (!TPKChatAppearanceConfig.sharedConfig.nativeEmotesEnabled && !TPKSevenTVNativeWantsGQLRequest(request)) {
             objc_setAssociatedObject(task, &bypassKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             return NO;
         }
@@ -215,5 +216,5 @@ NSData *TPKVODEmotesComplete(NSURLSessionTask *task, NSError *error) {
     objc_setAssociatedObject(task, &bufferKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(task, &requestKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(task, &contextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    return data && !error ? VODTransform(data, request, context == NSNull.null ? nil : context) : data;
+    return data && !error ? VODTransform(TPKSevenTVNativeTransformGQL(data, request), request, context == NSNull.null ? nil : context) : data;
 }

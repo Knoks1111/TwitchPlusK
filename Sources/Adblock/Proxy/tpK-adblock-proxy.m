@@ -1,6 +1,7 @@
 #import "Adblock/Proxy/tpK-adblock-proxy.h"
 #import "Adblock/Proxy/tpK-adblock-data.h"
 #import "Adblock/Combo/tpK-adblock-combo.h"
+#import "Adblock/Proxy/tpK-adblock-failover.h"
 #import "Adblock/tpK-adblock-settings.h"
 #import <AVFoundation/AVFoundation.h>
 #import <objc/message.h>
@@ -381,9 +382,10 @@ NSURLSession *TPKAdblockProxySession(NSURLSession *session, NSString *address) {
 
 static NSArray<NSString *> *TPKAdblockProxyEffectiveAddressesForMethod(void) {
     if (TPKAdblockActiveMethod() == TPKAdblockMethodProxyPlusLocal) {
-        return TPKAdblockComboProxyEffectiveAddresses();
+        return TPKAdblockFailoverFilter(TPKAdblockComboProxyEffectiveAddresses(),
+                                        TPKAdblockComboProxyCustomIsEnabled());
     }
-    return TPKAdblockEffectiveProxyAddresses();
+    return TPKAdblockFailoverFilter(TPKAdblockEffectiveProxyAddresses(), TPKAdblockCustomProxyIsEnabled());
 }
 
 NSURLRequest *TPKAdblockPrepareRequest(NSURLRequest *request, BOOL *blocked) {

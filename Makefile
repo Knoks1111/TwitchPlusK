@@ -17,6 +17,7 @@ TwitchPlusK_FILES = \
     Sources/Adblock/Proxy/tpK-adblock-proxy-status.m \
     Sources/Adblock/Proxy/tpK-adblock-data.m \
     Sources/Adblock/Proxy/tpK-adblock-proxy.m \
+    Sources/Adblock/Proxy/tpK-adblock-failover.m \
     Sources/Adblock/Proxy/tpK-adblock-resource-loader.m \
     Sources/Adblock/tpK-adblock-runtime.m \
     Sources/Adblock/Emote/tpK-adblock-emote-proxy.m \
@@ -45,6 +46,9 @@ TwitchPlusK_FILES = \
     Sources/Chat/FirstChatter/tpK-native-first-chatter.mm \
     Sources/Chat/Appearance/tpK-chat-event-appearance.m \
     Sources/Chat/DeletedMessages/tpK-native-deleted-messages.mm \
+    Sources/Chat/SevenTV/tpK-7tv-native.m \
+    Sources/Chat/PointsShop/tpK-native-points-shop.mm \
+    Sources/Chat/SevenTV/tpK-7tv-paint-names.mm \
     Sources/Emote/tpK-emote-animation-engine.m \
     Sources/Emote/tpK-emote-catalog.m \
     Sources/Emote/tpK-emote-image-cache.m \
@@ -54,6 +58,7 @@ TwitchPlusK_FILES = \
     Sources/Picker/tpK-picker-cell.m \
     Sources/Picker/tpK-picker-controller.m \
     Sources/Picker/tpK-picker-resolved-emote.m \
+    Sources/Picker/tpK-emote-autocomplete.m \
     Sources/Localization/tpK-localization-manager.m \
     Sources/System/tpK-system-home-features.m \
     Sources/System/tpK-system-chat-highlights.m \
@@ -61,6 +66,24 @@ TwitchPlusK_FILES = \
     Sources/System/tpK-system-player-controls.m \
     Sources/System/tpK-system-tab-and-launch.m \
     Sources/System/tpK-system-autoclaim.m \
+    Sources/Core/tpK-safe-guard.m \
+    Sources/Core/tpK-feature-flags.m \
+    Sources/Core/tpK-json.m \
+    Sources/Core/tpK-locked-store.m \
+    Sources/Core/tpK-gql-operations.m \
+    Sources/Core/tpK-gql-tap.m \
+    Sources/Core/tpK-network-monitor.m \
+    Sources/Core/tpK-health.m \
+    Sources/Core/tpK-self-tests.m \
+    Sources/Settings/tpK-plus-settings.m \
+    Sources/Settings/tpK-settings-autobackup.m \
+    Sources/System/tpK-system-channel-player-memory.m \
+    Sources/System/tpK-system-stream-start.m \
+    Sources/System/tpK-system-drops-claim.m \
+    Sources/System/tpK-system-account-switcher.m \
+    Sources/System/tpK-system-pad-layout.m \
+    Sources/System/tpK-system-update-prompt.m \
+    Sources/System/tpK-system-perf-monitor.m \
     Sources/System/tpK-system-update-checker.m \
     Sources/UI/tpK-ui-feedback.m \
     Sources/UI/tpK-oled-mode.m
@@ -77,6 +100,8 @@ Sources/Chat/Emote/RNLive/tpK-chat-emote-card.mm_CFLAGS = -std=c++17 -I$(THEOS_P
 Sources/Chat/Emote/RNLive/tpK-chat-emotes.mm_CFLAGS = -std=c++17 -I$(THEOS_PROJECT_DIR)/Sources/Chat/JSI
 Sources/Chat/FirstChatter/tpK-native-first-chatter.mm_CFLAGS = -std=c++17 -I$(THEOS_PROJECT_DIR)/Sources/Chat/JSI
 Sources/Chat/DeletedMessages/tpK-native-deleted-messages.mm_CFLAGS = -std=c++17 -I$(THEOS_PROJECT_DIR)/Sources/Chat/JSI
+Sources/Chat/PointsShop/tpK-native-points-shop.mm_CFLAGS = -std=c++17 -I$(THEOS_PROJECT_DIR)/Sources/Chat/JSI
+Sources/Chat/SevenTV/tpK-7tv-paint-names.mm_CFLAGS = -std=c++17 -I$(THEOS_PROJECT_DIR)/Sources/Chat/JSI
 
 TwitchPlusK_CFLAGS := \
     -DTPK_BUILD_VERSION='"$(TWITCHPLUSK_VERSION)"' \
@@ -93,7 +118,7 @@ TwitchPlusK_LDFLAGS = \
     -Wl,-w
 
 # ── Frameworks Apple ──
-TwitchPlusK_FRAMEWORKS = UIKit Foundation QuartzCore ImageIO AVFoundation MediaPlayer
+TwitchPlusK_FRAMEWORKS = UIKit Foundation QuartzCore ImageIO AVFoundation MediaPlayer AudioToolbox Security Network UserNotifications
 TwitchPlusK_LIBRARIES = c++
 
 include $(THEOS_MAKE_PATH)/library.mk

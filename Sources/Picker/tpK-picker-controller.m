@@ -135,6 +135,73 @@ static UIColor *tpk_pickerAccentColor(void) {
 }
 @end
 
+// ── iPad: the picker as a panel above the chat box ──────────────────────────
+// On iPad the keyboard-replacement picker spans the whole screen under the video. Instead, the chat
+// box keeps focus with an empty keyboard (so nothing slides up and emote insertion works as before)
+// and the picker floats as a panel the width of the chat column, just above the chat box.
+static BOOL s_tpkPadPanelActive = NO;
+static const char kTPKPadAssistantGroups = 0;
+static const char kTPKPadKeyboardTap = 0;
+
+static BOOL tpk_padPickerPanel(void) {
+    return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad;
+}
+
+static UIView *tpk_padEmptyInputView(void) {
+    static UIView *view;
+    if (!view) {
+        view = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 1, 0)];
+        view.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        view.backgroundColor = UIColor.clearColor;
+    }
+    return view;
+}
+
+// The undo/redo/paste bar iPad shows above any keyboard, even an empty one.
+static void tpk_padHideShortcutBar(UITextView *tv, BOOL hide) {
+    if (!tv) return;
+    UITextInputAssistantItem *item = tv.inputAssistantItem;
+    NSArray *saved = objc_getAssociatedObject(tv, &kTPKPadAssistantGroups);
+    if (hide) {
+        if (!saved) {
+            objc_setAssociatedObject(tv, &kTPKPadAssistantGroups,
+                @[item.leadingBarButtonGroups ?: @[], item.trailingBarButtonGroups ?: @[]],
+                OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        item.leadingBarButtonGroups = @[];
+        item.trailingBarButtonGroups = @[];
+    } else if (saved.count == 2) {
+        item.leadingBarButtonGroups = saved[0];
+        item.trailingBarButtonGroups = saved[1];
+        objc_setAssociatedObject(tv, &kTPKPadAssistantGroups, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+// The chat bar row: the closest parent of the text box that also holds the TK / Bits / emote button.
+// (The view TwitchPlusK hands the picker as "chat input" can be the whole screen's content.)
+static BOOL tpk_padHasChatButton(UIView *root) {
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
+    for (NSUInteger head = 0; head < queue.count && head < 400; head++) {
+        NSString *identifier = queue[head].accessibilityIdentifier;
+        if ([identifier isEqualToString:@"tpk_emote_picker_button"] ||
+            [identifier isEqualToString:@"chat-tray-button-bits"] ||
+            [identifier isEqualToString:@"chat-tray-button-emote"]) return YES;
+        [queue addObjectsFromArray:queue[head].subviews];
+    }
+    return NO;
+}
+
+static UIView *tpk_padChatBarForTextView(UITextView *tv) {
+    if (!tv.window) return nil;
+    CGFloat windowWidth = CGRectGetWidth(tv.window.bounds);
+    UIView *v = tv.superview;
+    for (NSUInteger depth = 0; v && depth < 8; depth++, v = v.superview) {
+        if (CGRectGetWidth(v.bounds) > windowWidth * 0.9 && CGRectGetHeight(v.bounds) > 200.0) break;
+        if (tpk_padHasChatButton(v)) return v;
+    }
+    return tv;
+}
+
 @interface TPKPickerWeakRef : NSObject
 @property (nonatomic, weak) id object;
 + (instancetype)refWithObject:(id)object;
@@ -765,6 +832,7 @@ void tpk_handleChatTrayButtonLifecycle(UIView *view) {
     if (tpk_pickerChatButtonNative) tpk_attachPassivePickerButton(tpk_pickerChatButtonNative);
     UIView *pickerView = self.emotePickerView;
     if (!pickerView.window || pickerView.hidden) return;
+    if (s_tpkPadPanelActive) { [self _tpk_padLayoutPanel]; return; }
     CGFloat height = [self _tpk_resolvedGridHeight];
     if (fabs(pickerView.bounds.size.height - height) >= 0.5) {
         CGRect frame = pickerView.frame;
@@ -781,6 +849,11 @@ void tpk_handleChatTrayButtonLifecycle(UIView *view) {
     if (self.pickerSearchAlertActive) return; // focus prêté à l'alerte de recherche
 
     // UIKit already resigned the input view; reset picker state only.
+    if (s_tpkPadPanelActive) {
+        s_tpkPadPanelActive = NO;
+        tpk_padHideShortcutBar(note.object, NO);
+        ((UITextView *)note.object).inputView = nil;
+    }
     [self _tpk_deactivateVisiblePickerAnimations];
     self.pickerScrollInProgress = NO;
     self.pickerCatalogReloadPending = NO;
@@ -884,6 +957,12 @@ static const CGFloat kTPKPickerChromeReserveH = 120.0;
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf || generation != strongSelf.pickerOrientationGeneration ||
             !strongSelf.emotePickerView || strongSelf.emotePickerView.hidden) return;
+        if (s_tpkPadPanelActive) {
+            [strongSelf _tpk_padLayoutPanel];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ [weakSelf _tpk_padLayoutPanel]; });
+            return;
+        }
         // Don't restore a floating preview after rotation if inputView was lost.
         BOOL pickerAttachedAsInputView = strongSelf.emotePickerTextEntryView &&
             strongSelf.emotePickerTextEntryView.window &&
@@ -997,6 +1076,108 @@ static const CGFloat kTPKPickerAvatarDiameter = 22.0;
     [self _buildAndShowEmotePickerForView:chatInputView];
 }
 
+- (void)_tpk_padShowPanelAbove:(UIView *)chatInputView {
+    UITextView *tv = self.emotePickerTextEntryView;
+    UIView *picker = self.emotePickerView;
+    UIWindow *window = chatInputView.window;
+    if (!tv || !picker || !window) return;
+    s_tpkPadPanelActive = YES;
+    picker.translatesAutoresizingMaskIntoConstraints = YES;
+    picker.autoresizingMask = UIViewAutoresizingNone;
+    if (picker.superview != window) {
+        [picker removeFromSuperview];
+        [window addSubview:picker];
+    }
+    picker.layer.cornerRadius = 14.0;
+    picker.layer.borderWidth = 1.0 / MAX(1.0, window.screen.scale);
+    picker.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+    picker.clipsToBounds = YES;
+    picker.hidden = NO;
+    [window bringSubviewToFront:picker];
+
+    tv.inputView = tpk_padEmptyInputView();
+    tv.inputAccessoryView = nil;
+    tpk_padHideShortcutBar(tv, YES);
+    if (!tv.isFirstResponder) [tv becomeFirstResponder];
+    [tv reloadInputViews];
+    if (!objc_getAssociatedObject(tv, &kTPKPadKeyboardTap)) {
+        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                              action:@selector(_tpk_padTextTapped:)];
+        tap.cancelsTouchesInView = NO;
+        tap.delaysTouchesBegan = NO;
+        tap.delaysTouchesEnded = NO;
+        tap.delegate = (id<UIGestureRecognizerDelegate>)self;
+        [tv addGestureRecognizer:tap];
+        objc_setAssociatedObject(tv, &kTPKPadKeyboardTap, tap, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [self _tpk_padLayoutPanel];
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [strongSelf _tpk_padLayoutPanel];
+        [strongSelf.emoteCollectionView setContentOffset:CGPointZero animated:NO];
+        [strongSelf _tpk_activateVisiblePickerAnimations];
+    });
+}
+
+// Width of the chat box, sitting right above it; as tall as fits, up to ~45% of the screen.
+- (void)_tpk_padLayoutPanel {
+    if (!s_tpkPadPanelActive) return;
+    UIView *picker = self.emotePickerView;
+    UIView *input = tpk_padChatBarForTextView(self.emotePickerTextEntryView);
+    UIWindow *window = input.window;
+    if (!picker || !window || picker.hidden) return;
+    CGRect bar = [input convertRect:input.bounds toView:window];
+    static BOOL logged;
+    if (!logged) {
+        logged = YES;
+        [[TPKManager sharedManager] log:@"[Chat] 🎛️ iPad picker panel: bar %@ %@, text box %@ (window %@)",
+            NSStringFromClass(input.class), NSStringFromCGRect(bar),
+            NSStringFromCGRect([self.emotePickerTextEntryView convertRect:self.emotePickerTextEntryView.bounds toView:window]),
+            NSStringFromCGRect(window.bounds)];
+    }
+    CGFloat width = MAX(CGRectGetWidth(bar), MIN(380.0, CGRectGetWidth(window.bounds) - 16.0));
+    CGFloat x = MIN(MAX(8.0, CGRectGetMaxX(bar) - width), CGRectGetWidth(window.bounds) - width - 8.0);
+    // Sit right on top of the text box itself: the parent found above can be a much taller container
+    // (TwitchPlusK puts the TK button in one), whose top is in the middle of the screen.
+    UITextView *tv = self.emotePickerTextEntryView;
+    CGRect box = tv.window ? [tv convertRect:tv.bounds toView:window] : bar;
+    CGFloat bottom = MIN(CGRectGetMaxY(bar), CGRectGetMinY(box) - 10.0);
+    CGFloat room = bottom - window.safeAreaInsets.top - 8.0;
+    CGFloat height = MIN(MAX(240.0, floor(CGRectGetHeight(window.bounds) * 0.45)), room);
+    height = MAX(160.0, height);
+    CGRect frame = CGRectIntegral(CGRectMake(x, bottom - height, width, height));
+    if (CGRectEqualToRect(picker.frame, frame)) return;
+    picker.frame = frame;
+    [self _tpk_relayoutPickerForSize:frame.size];
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return YES;
+}
+
+// Tapping the chat box while the panel is open brings the keyboard back (and closes the panel).
+- (void)_tpk_padTextTapped:(UITapGestureRecognizer *)tap {
+    if (tap.state != UIGestureRecognizerStateEnded || !s_tpkPadPanelActive) return;
+    UITextView *tv = (UITextView *)tap.view;
+    if (![tv isKindOfClass:UITextView.class] || tv.inputView != tpk_padEmptyInputView()) return;
+    s_tpkPadPanelActive = NO;
+    self.pickerSearchAlertActive = NO;
+    self.pickerOrientationGeneration += 1;
+    [self _tpk_deactivateVisiblePickerAnimations];
+    self.pickerScrollInProgress = NO;
+    self.pickerCatalogReloadPending = NO;
+    self.emotePickerTextEntryView = nil;
+    self.emotePickerTextField = nil;
+    self.emotePickerView.hidden = YES;
+    tpk_padHideShortcutBar(tv, NO);
+    tv.inputView = nil;
+    tv.inputAccessoryView = nil;
+    if (tv.window) [tv reloadInputViews];
+}
+
 - (void)_hideEmotePicker {
     self.pickerSearchAlertActive = NO;
     // Ignore deferred layout work after the picker closes.
@@ -1005,6 +1186,10 @@ static const CGFloat kTPKPickerAvatarDiameter = 22.0;
     self.pickerScrollInProgress = NO;
     self.pickerCatalogReloadPending = NO;
     UITextView *tv = self.emotePickerTextEntryView;
+    if (s_tpkPadPanelActive) {
+        s_tpkPadPanelActive = NO;
+        tpk_padHideShortcutBar(tv, NO);
+    }
     if (tv) {
         @try {
             // Clear inputView without resigning when there is no window.
@@ -1021,6 +1206,10 @@ static const CGFloat kTPKPickerAvatarDiameter = 22.0;
     self.emotePickerView.hidden = YES;
 }
 - (void)cleanupPickerForStreamClose {
+    if (s_tpkPadPanelActive) {
+        s_tpkPadPanelActive = NO;
+        tpk_padHideShortcutBar(self.emotePickerTextEntryView, NO);
+    }
     self.pickerSearchAlertActive = NO;
     self.pickerOrientationGeneration += 1;
     [self _tpk_deactivateVisiblePickerAnimations];
@@ -1490,6 +1679,11 @@ static UIImage *TPKPickerAspectFitProviderLogo(UIImage *image, CGFloat maxWidth,
     // Restore the content offset after presentation.
     [self.emoteCollectionView.collectionViewLayout invalidateLayout];
     [self.emoteCollectionView setContentOffset:CGPointZero animated:NO];
+
+    if (tpk_padPickerPanel() && self.emotePickerTextEntryView.window && chatInputView.window) {
+        [self _tpk_padShowPanelAbove:chatInputView];
+        return;
+    }
 
     // ── inputView = picker (keyboard-replacement mode) ──────────────────────
     // Use the picker as inputView while keeping TextEntryView first responder.
@@ -2900,7 +3094,14 @@ return hostWindow ? hostWindow.bounds.size : UIScreen.mainScreen.bounds.size;
     UITextView *tv = self.emotePickerTextEntryView;
     UIView *pickerView = self.emotePickerView;
     if (!pickerView) return;
-    if (tv && tv.window) {
+    if (s_tpkPadPanelActive && tv && tv.window) {
+        tv.inputView = tpk_padEmptyInputView();
+        tv.inputAccessoryView = nil;
+        pickerView.hidden = NO;
+        if (!tv.isFirstResponder) [tv becomeFirstResponder];
+        [tv reloadInputViews];
+        [self _tpk_padLayoutPanel];
+    } else if (tv && tv.window) {
         // Restore inputView if UIKit cleared it.
         tv.inputView = pickerView;
         tv.inputAccessoryView = nil;
@@ -3120,7 +3321,11 @@ return hostWindow ? hostWindow.bounds.size : UIScreen.mainScreen.bounds.size;
     TPKChatAppearanceConfig *cfg = [TPKChatAppearanceConfig sharedConfig];
     CGFloat scale = [self pickerHostIsLandscape] ? cfg.pickerEmoteScaleLandscape
                                                 : cfg.pickerEmoteScalePortrait;
-    CGFloat cellH = MAX(32.0, floor(cvW / referenceColumns) * scale);
+    CGFloat base = floor(cvW / referenceColumns);
+    // iPad: the picker spans the whole screen width, so a column count made for phones gives
+    // 110 pt cells and blurry, upscaled emotes. Keep phone-sized cells and fit more per row.
+    if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad) base = MIN(base, 52.0);
+    CGFloat cellH = MAX(32.0, base * scale);
 
     TPKEmote *emote = [self _emoteForIndexPath:indexPath];
     if (!emote || emote.width <= 0 || emote.height <= 0) {

@@ -1,5 +1,18 @@
 // Installs runtime hooks and routes events to the native chat, picker and player modules.
 
+#import "Core/tpK-gql-tap.h"
+#import "Core/tpK-gql-operations.h"
+#import "Adblock/Proxy/tpK-adblock-failover.h"
+#import "System/tpK-system-account-switcher.h"
+#import "System/tpK-system-update-prompt.h"
+#import "System/tpK-system-perf-monitor.h"
+#import "System/tpK-system-drops-claim.h"
+#import "System/tpK-system-channel-player-memory.h"
+#import "System/tpK-system-pad-layout.h"
+#import "Settings/tpK-settings-autobackup.h"
+#import "Core/tpK-self-tests.h"
+#import "Chat/SevenTV/tpK-7tv-native.h"
+#import "Picker/tpK-emote-autocomplete.h"
 #import <objc/runtime.h>
 #include <stdatomic.h>
 #import <Foundation/Foundation.h>
@@ -164,6 +177,7 @@ static NSString *tpk_HTTPHeaderValue(NSDictionary<NSString *, NSString *> *heade
 static void tpk_captureTwitchCredentialsFromGQLRequest(NSURLRequest *request) {
     if (!tpk_requestTargetsTwitchGQL(request)) return;
     TPKAutoClaimObserveRequest(request);
+    TPKDropsNoteGQLRequest(request);
 
     NSString *auth = [request valueForHTTPHeaderField:@"Authorization"];
     NSString *clientID = [request valueForHTTPHeaderField:@"Client-ID"];
@@ -233,6 +247,11 @@ static void tpk_captureTwitchCredentialsFromGQLRequest(NSURLRequest *request) {
                 }
                 NSData *filteredData = data && !error
                     ? TPKAdblockTransformResponseData(data, request) : data;
+                if (filteredData && !error) {
+                    TPKDropsInspectGQLResponse(filteredData);
+                    TPKAccountsInspectGQLRequest(request.HTTPBody);
+                    TPKAccountsInspectGQLResponse(filteredData);
+                }
                 completionHandler(!error ? TPKVODEmotesTransform(filteredData, request) : filteredData, response, error);
             };
         return [self tpk_dataTaskWithRequest:request completionHandler:wrapped];
@@ -262,6 +281,7 @@ static void tpk_captureTwitchCredentialsFromGQLRequest(NSURLRequest *request) {
     if (TPKAdblockIsInternalProxyDispatch())
         return [self tpk_uploadTaskWithRequest:request fromData:bodyData];
     tpk_captureTwitchCredentialsFromGQLRequest(request);
+    if (tpk_requestTargetsTwitchGQL(request)) TPKGQLNoteRequestBody(bodyData);
     BOOL blocked = NO;
     request = TPKAdblockPrepareRequest(request, &blocked);
     if (blocked) return nil;
@@ -308,6 +328,11 @@ static void tpk_captureTwitchCredentialsFromGQLRequest(NSURLRequest *request) {
     NSURLRequest *request = dataTask.currentRequest ?: dataTask.originalRequest;
     NSData *filteredData = [host isEqualToString:@"gql.twitch.tv"]
         ? TPKAdblockTransformResponseData(data, request) : data;
+    if ([host isEqualToString:@"gql.twitch.tv"] && filteredData) {
+        TPKDropsInspectGQLResponse(filteredData);
+        TPKAccountsInspectGQLResponse(filteredData);
+    }
+    if ([host isEqualToString:@"gql.twitch.tv"]) TPKAccountsInspectGQLRequest(request.HTTPBody);
     // Pass the transformed data to Apollo's original delegate implementation.
     BOOL buffered = TPKVODEmotesReceive(dataTask, filteredData, ^(NSData *prefix) {
         [self tpk_apolloURLSession:session dataTask:dataTask didReceiveData:prefix];
@@ -354,6 +379,46 @@ static atomic_bool s_tpkNetworkDelegatesReady;
     [self tpk_vodTKSession:session task:task didCompleteWithError:error];
 }
 @end
+
+// React Native's own networking (fetch from Twitch's JS, e.g. the ChatBadges query) runs through
+// RCTHTTPRequestHandler; give it the same response buffering so its GraphQL answers can be changed.
+@interface NSObject (TPKRNHTTPDelegate)
+- (void)tpk_rnHTTPSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data;
+- (void)tpk_rnHTTPSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error;
+@end
+
+@implementation NSObject (TPKRNHTTPDelegate)
+- (void)tpk_rnHTTPSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
+    BOOL buffered = TPKVODEmotesReceive(task, data, ^(NSData *prefix) {
+        [self tpk_rnHTTPSession:session dataTask:task didReceiveData:prefix];
+    });
+    if (!buffered) [self tpk_rnHTTPSession:session dataTask:task didReceiveData:data];
+}
+- (void)tpk_rnHTTPSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    NSData *data = TPKVODEmotesComplete(task, error);
+    if (data) [self tpk_rnHTTPSession:session dataTask:(NSURLSessionDataTask *)task didReceiveData:data];
+    [self tpk_rnHTTPSession:session task:task didCompleteWithError:error];
+}
+@end
+
+static void tpk_installRNHTTPDelegate(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Class cls = NSClassFromString(@"RCTHTTPRequestHandler");
+        SEL data = @selector(URLSession:dataTask:didReceiveData:);
+        SEL completion = @selector(URLSession:task:didCompleteWithError:);
+        Method dataMethod = class_getInstanceMethod(cls, data);
+        Method completionMethod = class_getInstanceMethod(cls, completion);
+        if (!dataMethod || !completionMethod) {
+            [[TPKManager sharedManager] log:@"[Chat] ⚠️ RN networking hook unavailable"];
+            return;
+        }
+        class_addMethod(cls, data, method_getImplementation(dataMethod), method_getTypeEncoding(dataMethod));
+        class_addMethod(cls, completion, method_getImplementation(completionMethod), method_getTypeEncoding(completionMethod));
+        tpk_swizzle(cls, NSObject.class, data, @selector(tpk_rnHTTPSession:dataTask:didReceiveData:));
+        tpk_swizzle(cls, NSObject.class, completion, @selector(tpk_rnHTTPSession:task:didCompleteWithError:));
+    });
+}
 
 static BOOL tpk_installVODNativeDelegate(void) {
     static BOOL installed;
@@ -464,6 +529,7 @@ static void tpk_swizzle_apollo_gql(void) {
                         return;
                     }
                     TPKAutoClaimObserveFrame(textToProcess);
+                    TPKDropsInspectWebSocketText(textToProcess);
                 }
             }
             completionHandler(message && !error ? TPKChatEmotesReceiveLegacy(self, message) : message, error);
@@ -659,7 +725,7 @@ static void tpk_swizzle_websocket(void) {
         [self tpk_rnChatWebSocket:webSocket didReceiveMessage:replacement];
         return;
     }
-    [self tpk_rnChatWebSocket:webSocket didReceiveMessage:TPKChatEmotesReceive(webSocket, message)];
+    [self tpk_rnChatWebSocket:webSocket didReceiveMessage:TPKChatEmotesReceive(webSocket, TPKSevenTVNativeChatReceive(message))];
     if (!text.length) return;
     TPKAutoClaimObserveFrame(text);
 }
@@ -714,6 +780,19 @@ static void tpk_setupChannelResolverBindings(void) {
 
 __attribute__((constructor))
 static void TwitchTPKInit(void) {
+    TPKGQLTapSetup();
+    TPKSettingsAutoBackupSetup();
+    TPKUpdatePromptBlockerSetup();
+    TPKPerfMonitorSetup();
+    TPKChannelPlayerMemorySetup();
+    TPKDropsAutoClaimSetup();
+    TPKAccountSwitcherSetup();
+    TPKAdblockProbeSetup();
+    TPKSelfTestsSetup();
+    TPKPadLayoutSetup();
+    TPKSevenTVNativeSetup();
+    tpk_installRNHTTPDelegate();
+    TPKEmoteAutocompleteSetup();
     tpk_setupChannelResolverBindings();
     TPKChannelResolverSetup();
 

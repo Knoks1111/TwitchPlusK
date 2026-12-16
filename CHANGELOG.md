@@ -2,6 +2,52 @@
 
 This file keeps the cumulative release history of TwitchPlusK, with the newest release listed first.
 
+## [2.0.7] (Twitch 32.3) - 2026-12-16
+
+### Added
+
+- Added 7TV, BTTV, and FFZ emotes directly to Twitch’s native picker.
+
+- Added inline previews for third-party emotes in the message composer, with their original proportions.
+
+- Added separate channel and global categories for each provider, with an option to combine them into one Third-party Emotes section.
+
+- Added two-cell tiles for wide emotes across all picker sections, including favorites, recents, and search results.
+
+- Added alphabetic sorting within three width groups in third-party categories.
+
+- Added a search button that finds emotes by name or alias, with an option to clear the search.
+
+- Added a Favorites section and controls to add or remove emotes directly from the native picker.
+
+- Added an option to place recently used emotes above or below third-party categories.
+
+### Changed
+
+- Rebuilt the settings to make them easier to maintain in the future, and changed the design.
+
+- Combined the Local VAFT diagnostic toggle and log shortcut in one row. The log stays accessible when recording is off, with copy and clear actions inside the viewer.
+
+- Reduced background work when in-app logs are disabled, including emote image metrics and Channel Points Auto Claim logging.
+
+- Changed how the emote card opens when you tap an emote in chat. It uses Twitch’s native card flow instead of the Hermes patch. This change is not visible on screen, but it makes the card more stable across Twitch updates.
+
+### Fixes
+
+- Fixed the favorite star on third-party emote cards so it appears on repeated openings and displays without clipping.
+
+- Fixed the cache size displayed in Advanced settings and let the Local VAFT help text wrap across lines.
+
+- Reworked the emote menu on long press in the native picker: the emote name no longer shows a leading colon, and one Add or Remove favorite line sits below it.
+
+### Deleted
+
+- Removed the custom emote picker, its chat button, and its layout and animation settings. Existing favorites carry over to the native picker.
+
+- Removed emote compositions from the retired picker.
+
+- Removed the workaround for the black gap behind the Liquid Glass tab bar, because Twitch now fixes it.
+
 ## [2.0.6] (Twitch 32.3) - 2026-12-02
 
 ### Added

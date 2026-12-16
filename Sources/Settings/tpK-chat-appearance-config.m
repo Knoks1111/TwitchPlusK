@@ -5,13 +5,6 @@
 
 NSString *const TPKChatAppearanceConfigDidChangeNotification = @"TPKChatAppearanceConfigDidChangeNotification";
 
-CGFloat TPKPickerOptionMinForKey(NSString *key) {
-    return [key hasPrefix:@"pickerEmoteScale"] ? 0.5 : 120;
-}
-CGFloat TPKPickerOptionMaxForKey(NSString *key) {
-    return [key hasPrefix:@"pickerEmoteScale"] ? 2 : ([key hasSuffix:@"Landscape"] ? 260 : 400);
-}
-
 @implementation TPKChatAppearanceConfig
 + (instancetype)sharedConfig {
     static TPKChatAppearanceConfig *instance;
@@ -26,15 +19,6 @@ CGFloat TPKPickerOptionMaxForKey(NSString *key) {
 - (void)reloadFromDefaults {
     NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
     _nativeEmotesEnabled = [prefs objectForKey:@"tpk_native_chat_emotes_enabled"] ? [prefs boolForKey:@"tpk_native_chat_emotes_enabled"] : YES;
-    _pickerButtonEnabled = [prefs objectForKey:@"tpk_picker_button_enabled"] ? [prefs boolForKey:@"tpk_picker_button_enabled"] : YES;
-    _pickerHeightPortrait = [prefs objectForKey:@"tpk_cfg_picker_height_portrait"] ? [prefs doubleForKey:@"tpk_cfg_picker_height_portrait"] : 260;
-    _pickerHeightLandscape = [prefs objectForKey:@"tpk_cfg_picker_height_landscape"] ? [prefs doubleForKey:@"tpk_cfg_picker_height_landscape"] : 160;
-    _pickerEmoteScalePortrait = [prefs objectForKey:@"tpk_cfg_picker_emote_scale_portrait"] ? [prefs doubleForKey:@"tpk_cfg_picker_emote_scale_portrait"] : 1;
-    _pickerEmoteScaleLandscape = [prefs objectForKey:@"tpk_cfg_picker_emote_scale_landscape"] ? [prefs doubleForKey:@"tpk_cfg_picker_emote_scale_landscape"] : 1;
-    _pickerHeightPortrait = isfinite(_pickerHeightPortrait) ? MIN(400, MAX(120, _pickerHeightPortrait)) : 260;
-    _pickerHeightLandscape = isfinite(_pickerHeightLandscape) ? MIN(260, MAX(120, _pickerHeightLandscape)) : 160;
-    _pickerEmoteScalePortrait = isfinite(_pickerEmoteScalePortrait) ? MIN(2, MAX(0.5, _pickerEmoteScalePortrait)) : 1;
-    _pickerEmoteScaleLandscape = isfinite(_pickerEmoteScaleLandscape) ? MIN(2, MAX(0.5, _pickerEmoteScaleLandscape)) : 1;
     NSString *resolutionKey = [prefs objectForKey:@"tpk_cfg_emote_resolution"] ? @"tpk_cfg_emote_resolution" : @"tpk_cfg_emote_7tv_resolution";
     _emoteImageResolution = [prefs objectForKey:resolutionKey] ? MIN(4, MAX(1, [prefs integerForKey:resolutionKey])) : 2;
     _showFirstMessageBadge = [prefs objectForKey:@"tpk_cfg_first_message_enabled"] ? [prefs boolForKey:@"tpk_cfg_first_message_enabled"] : YES;
@@ -47,11 +31,6 @@ CGFloat TPKPickerOptionMaxForKey(NSString *key) {
 - (void)save {
     NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
     [prefs setBool:self.nativeEmotesEnabled forKey:@"tpk_native_chat_emotes_enabled"];
-    [prefs setBool:self.pickerButtonEnabled forKey:@"tpk_picker_button_enabled"];
-    [prefs setDouble:self.pickerHeightPortrait forKey:@"tpk_cfg_picker_height_portrait"];
-    [prefs setDouble:self.pickerHeightLandscape forKey:@"tpk_cfg_picker_height_landscape"];
-    [prefs setDouble:self.pickerEmoteScalePortrait forKey:@"tpk_cfg_picker_emote_scale_portrait"];
-    [prefs setDouble:self.pickerEmoteScaleLandscape forKey:@"tpk_cfg_picker_emote_scale_landscape"];
     [prefs setInteger:self.emoteImageResolution forKey:@"tpk_cfg_emote_resolution"];
     [prefs setBool:self.showFirstMessageBadge forKey:@"tpk_cfg_first_message_enabled"];
     [prefs setObject:TPKChatColorToHexString(self.firstMessageHighlightColor) forKey:@"tpk_cfg_color_first_message"];
@@ -65,8 +44,6 @@ CGFloat TPKPickerOptionMaxForKey(NSString *key) {
 - (void)setValue:(CGFloat)value forSizeKey:(NSString *)key {
     if (!isfinite(value)) return;
     if ([key isEqualToString:@"emoteImageResolution"]) value = MIN(4, MAX(1, round(value)));
-    else if ([@[@"pickerHeightPortrait", @"pickerHeightLandscape", @"pickerEmoteScalePortrait", @"pickerEmoteScaleLandscape"] containsObject:key])
-        value = MIN(TPKPickerOptionMaxForKey(key), MAX(TPKPickerOptionMinForKey(key), value));
     else return;
     [self setValue:@(value) forKey:key];
     [self save];

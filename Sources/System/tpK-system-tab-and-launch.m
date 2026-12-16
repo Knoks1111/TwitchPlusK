@@ -8,7 +8,6 @@ static NSString *const kTPKTabKeyPrefix = @"tpk_tab_hidden_";
 static NSString *const kTPKTabOrderKey = @"tpk_tab_order";
 static NSString *const TPKLaunchDestinationKey = @"tpk_launch_destination";
 static TPKLaunchDestination TPKNativeLaunchDestination;
-static char TPKHomeFeedSurfaceKey;
 
 TPKLaunchDestination tpk_launchDestination(void) {
     tpk_registerTabVisibilityDefaults();
@@ -202,7 +201,6 @@ static BOOL TPKIsManagedTabBar(UITabBarController *controller) {
 - (void)tpk_setSelectedIndex:(NSUInteger)selectedIndex;
 - (void)tpk_setSelectedViewController:(UIViewController *)viewController;
 - (void)tpk_tabBarViewDidLayoutSubviews;
-- (void)tpk_homeFeedDidLayoutSubviews;
 - (UIView *)tpk_launchViewWithModuleName:(NSString *)moduleName initialProperties:(NSDictionary *)properties;
 - (void)tpk_launchTabBarViewDidAppear:(BOOL)animated;
 - (void)tpk_launchBrowseViewDidAppear:(BOOL)animated;
@@ -253,32 +251,6 @@ static BOOL TPKIsManagedTabBar(UITabBarController *controller) {
     tpk_tabVisibilityApply((UITabBarController *)self);
 }
 
-- (void)tpk_homeFeedDidLayoutSubviews {
-    [self tpk_homeFeedDidLayoutSubviews];
-    UIViewController *controller = (UIViewController *)self;
-    UIView *container = controller.viewIfLoaded;
-    UITabBar *bar = controller.tabBarController.tabBar;
-    if (!container.window || bar.window != container.window || bar.hidden) return;
-
-    CGRect bounds = container.bounds;
-    CGFloat bottom = container.safeAreaInsets.bottom;
-    if (bottom <= 0 || bottom >= CGRectGetHeight(bounds)) return;
-    CGRect clipped = bounds;
-    clipped.size.height -= bottom;
-    CGRect barFrame = [bar convertRect:bar.bounds toView:container];
-    CGRect gap = CGRectMake(CGRectGetMinX(bounds), CGRectGetMaxY(clipped),
-                            CGRectGetWidth(bounds), bottom);
-    if (!CGRectIntersectsRect(barFrame, gap)) return;
-
-    for (UIView *surface in container.subviews) {
-        if (objc_getAssociatedObject(surface, &TPKHomeFeedSurfaceKey) &&
-            CGRectEqualToRect(surface.frame, clipped)) {
-            surface.frame = bounds;
-            break;
-        }
-    }
-}
-
 - (UIView *)tpk_launchViewWithModuleName:(NSString *)moduleName initialProperties:(NSDictionary *)properties {
     if (![moduleName isEqualToString:@"TwitchRNDiscoveryFeed"] || ![properties isKindOfClass:NSDictionary.class])
         return [self tpk_launchViewWithModuleName:moduleName initialProperties:properties];
@@ -305,10 +277,7 @@ static BOOL TPKIsManagedTabBar(UITabBarController *controller) {
         updated[@"subfeedTab"] = tab;
         initialProperties = updated;
     });
-    UIView *surface = [self tpk_launchViewWithModuleName:moduleName initialProperties:initialProperties];
-    if (surface && NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26)
-        objc_setAssociatedObject(surface, &TPKHomeFeedSurfaceKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    return surface;
+    return [self tpk_launchViewWithModuleName:moduleName initialProperties:initialProperties];
 }
 
 - (void)tpk_launchTabBarViewDidAppear:(BOOL)animated {
@@ -351,7 +320,6 @@ static BOOL TPKTabSelectionHooksInstalled = NO;
 static BOOL TPKTabFilterHooksInstalled = NO;
 static BOOL TPKTabLayoutHookInstalled = NO;
 static BOOL TPKHomeRootHookInstalled, TPKLaunchTabHookInstalled, TPKBrowseLaunchHookInstalled;
-static BOOL TPKHomeFeedLayoutHookInstalled;
 
 static BOOL TPKTabInstallHook(Class target, SEL original, SEL replacement) {
     if (!class_getInstanceMethod(target, original)) return NO;
@@ -368,9 +336,6 @@ void tpk_installTabAndLaunchHooks(void) {
         if (!TPKHomeRootHookInstalled)
             TPKHomeRootHookInstalled = TPKTabInstallHook(NSClassFromString(@"RCTRootViewFactory"),
                 @selector(viewWithModuleName:initialProperties:), @selector(tpk_launchViewWithModuleName:initialProperties:));
-        if (!TPKHomeFeedLayoutHookInstalled && NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26)
-            TPKHomeFeedLayoutHookInstalled = TPKTabInstallHook(NSClassFromString(@"Twitch.TwitchRNDiscoveryFeedViewController"),
-                @selector(viewDidLayoutSubviews), @selector(tpk_homeFeedDidLayoutSubviews));
         if (!TPKLaunchTabHookInstalled)
             TPKLaunchTabHookInstalled = TPKTabInstallHook(target,
                 @selector(viewDidAppear:), @selector(tpk_launchTabBarViewDidAppear:));

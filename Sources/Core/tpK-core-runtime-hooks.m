@@ -1,803 +1,611 @@
-// Installs runtime hooks and routes events to the native chat, picker and player modules.
-
+#import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #include <stdatomic.h>
-#import <Foundation/Foundation.h>
-#import <UIKit/UIKit.h>
-#import "Chat/tpK-chat-runtime.h"
-#import "System/tpK-system-chat-highlights.h"
-#import "Chat/Emote/tpK-chat-emotes.h"
-#import "Chat/Emote/UIKit/VOD/tpK-chat-vod-emotes.h"
-#import "Emote/tpK-emote-image-transport.h"
-#import "Core/tpK-core-manager.h"
-#import "Core/tpK-channel-resolver.h"
-#import "Settings/tpK-settings-controller.h"
-#import "Emote/tpK-emote-catalog.h"
-#import "Picker/tpK-picker-controller.h"
-#import "System/tpK-system-autoclaim.h"
-#import "System/tpK-system-update-checker.h"
-#import "System/tpK-system-home-features.h"
-#import "System/tpK-system-tab-and-launch.h"
 #import "Adblock/Proxy/tpK-adblock-data.h"
 #import "Adblock/Proxy/tpK-adblock-proxy.h"
 #import "Adblock/tpK-adblock-runtime.h"
 #import "Adblock/tpK-adblock-settings.h"
+#import "Chat/Emote/tpK-chat-emotes.h"
+#import "Chat/Emote/UIKit/VOD/tpK-chat-vod-emotes.h"
+#import "Chat/tpK-chat-runtime.h"
+#import "Core/tpK-channel-resolver.h"
+#import "Core/tpK-core-manager.h"
+#import "Emote/tpK-emote-catalog.h"
+#import "Emote/tpK-emote-image-transport.h"
+#import "Picker/tpK-native-emote-picker.h"
 #import "Settings/tpK-hook-diagnostics.h"
+#import "Settings/tpK-settings-controller.h"
 #import "Settings/tpK-tap-logger.h"
-#import "UI/tpK-oled-mode.h"
-#import "System/tpK-system-player-gestures.h"
+#import "System/tpK-system-autoclaim.h"
+#import "System/tpK-system-chat-highlights.h"
+#import "System/tpK-system-home-features.h"
 #import "System/tpK-system-player-controls.h"
+#import "System/tpK-system-player-gestures.h"
+#import "System/tpK-system-tab-and-launch.h"
+#import "System/tpK-system-update-checker.h"
+#import "UI/tpK-oled-mode.h"
 
+#pragma mark - Hook installation
 
-// ────────────────────────────────────────────────────────────
-// MARK: - Helper swizzle
-// ────────────────────────────────────────────────────────────
+static char HookAliasesKey;
 
-void tpk_swizzle(Class targetClass,
-                         Class sourceClass,
-                         SEL   original,
-                         SEL   swizzled) {
-    if (!targetClass || !sourceClass) {
-        [[TPKManager sharedManager] log:@"⚠️  swizzle ignoré (classe nil): %@",
-         NSStringFromSelector(original)];
-        return;
+static BOOL MatchingSignatures(Method original, Method replacement) {
+    if (!original || !replacement) return NO;
+    const char *originalTypes = method_getTypeEncoding(original);
+    const char *replacementTypes = method_getTypeEncoding(replacement);
+    if (!originalTypes || !replacementTypes) return NO;
+    NSMethodSignature *left = [NSMethodSignature signatureWithObjCTypes:originalTypes];
+    NSMethodSignature *right = [NSMethodSignature signatureWithObjCTypes:replacementTypes];
+    if (!left || !right) return NO;
+    if (left.numberOfArguments != right.numberOfArguments || strcmp(left.methodReturnType, right.methodReturnType)) return NO;
+    for (NSUInteger index = 0; index < left.numberOfArguments; index++) {
+        if (strcmp([left getArgumentTypeAtIndex:index], [right getArgumentTypeAtIndex:index])) return NO;
     }
-
-    Method swizzledMethod = class_getInstanceMethod(sourceClass, swizzled);
-    if (!swizzledMethod) {
-        [[TPKManager sharedManager] log:@"⚠️  méthode swizzlée introuvable: %@",
-         NSStringFromSelector(swizzled)];
-        return;
-    }
-    class_addMethod(targetClass,
-                    swizzled,
-                    method_getImplementation(swizzledMethod),
-                    method_getTypeEncoding(swizzledMethod));
-
-    Method origMethod = class_getInstanceMethod(targetClass, original);
-    if (!origMethod) {
-        [[TPKManager sharedManager] log:@"⚠️  méthode originale introuvable sur %@: %@",
-         NSStringFromClass(targetClass), NSStringFromSelector(original)];
-        return;
-    }
-
-    Method swizzledOnTarget = class_getInstanceMethod(targetClass, swizzled);
-    method_exchangeImplementations(origMethod, swizzledOnTarget);
-
+    return YES;
 }
 
+static BOOL InstallHook(Class target, Class source, SEL selector, SEL alias, BOOL checkOnly) {
+    if (!target || !source || selector == alias) return NO;
+    @synchronized (target) {
+        NSMutableDictionary *installed = objc_getAssociatedObject(target, &HookAliasesKey);
+        NSString *name = NSStringFromSelector(alias);
+        NSString *selectorName = NSStringFromSelector(selector);
+        if (installed[name]) return [installed[name] isEqualToString:selectorName];
 
-// ────────────────────────────────────────────────────────────
-// MARK: - Routeur UIKit vers les modules UI
-
-// Preserve native chat identity and Live/VOD player state independently of rendering.
-static void tpk_observeNativeChatLifecycle(UIView *view) {
-    if (!view.window || !view.superview) return;
-    NSString *name = NSStringFromClass(view.class);
-    BOOL legacy = [name.lowercaseString hasSuffix:@"chattranscriptview"];
-    BOOL live = legacy ||
-        ([name isEqualToString:@"RCTScrollViewComponentView"] &&
-         [view.accessibilityIdentifier isEqualToString:@"chat-message-list"]);
-    BOOL replay = NO;
-    if ([view isKindOfClass:UITableView.class]) {
-        UIResponder *responder = view;
-        for (NSUInteger depth = 0; responder && depth < 16; depth++, responder = responder.nextResponder) {
-            NSString *className = NSStringFromClass(responder.class);
-            if ([className isEqualToString:@"Twitch.ChatReplayTableViewController"] ||
-                [className isEqualToString:@"Twitch.ChatReplayViewController"] ||
-                [className isEqualToString:@"Twitch.ChatReplayListViewController"]) {
-                replay = YES;
-                break;
-            }
+        Method original = class_getInstanceMethod(target, selector);
+        Method replacement = class_getInstanceMethod(source, alias);
+        if (!MatchingSignatures(original, replacement)) return NO;
+        IMP hook = method_getImplementation(replacement);
+        IMP current = method_getImplementation(original);
+        Method previousAlias = class_getInstanceMethod(target, alias);
+        if (current == hook) return previousAlias && method_getImplementation(previousAlias) != hook;
+        if (previousAlias && method_getImplementation(previousAlias) != hook) return NO;
+        if (checkOnly) return YES;
+        const char *types = method_getTypeEncoding(original);
+        class_replaceMethod(target, alias, current, types);
+        class_replaceMethod(target, selector, hook, types);
+        if (!installed) {
+            installed = [NSMutableDictionary dictionary];
+            objc_setAssociatedObject(target, &HookAliasesKey, installed, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        installed[name] = selectorName;
+        return YES;
     }
-    if (!live && !replay) return;
-    TPKChannelResolverNoteChatView(view, replay, legacy);
-    tpk_setPlayerReloadVODState(view, replay);
 }
 
-@interface UIView (TPKChatInputHook)
-- (void)tpk_didMoveToWindow;
-- (void)tpk_didMoveToSuperview;
-@end
-
-@implementation UIView (TPKChatInputHook)
-
-- (void)tpk_didMoveToWindow {
-    [self tpk_didMoveToWindow]; // appel original
-
-    tpk_trackPlayerHostViewLifecycle(self);
-
-    tpk_observeNativeChatLifecycle(self);
-    tpk_handleChatTrayButtonLifecycle(self);
+BOOL tpk_swizzle(Class target, Class source, SEL selector, SEL alias) {
+    BOOL installed = InstallHook(target, source, selector, alias, NO);
+    if (!installed) {
+        [TPKManager.sharedManager log:@"⚠️ Hook unavailable: %@ %@", NSStringFromClass(target), NSStringFromSelector(selector)];
+    }
+    return installed;
 }
 
-// Re-parents même window (invisibles à didMoveToWindow) : re-clé sur le
-// nouveau container. Détachements couverts par didMoveToWindow, skip ici.
-- (void)tpk_didMoveToSuperview {
-    [self tpk_didMoveToSuperview]; // appel original
-    if (!self.window) return;
+#pragma mark - Request preparation
 
-    tpk_trackPlayerHostViewLifecycle(self);
+static BOOL InstallGraphQLDelegates(void);
+static NSString *const InternalVAFTHeader = @"X-TAS-Internal";
 
-    tpk_observeNativeChatLifecycle(self);
-    tpk_handleChatTrayButtonLifecycle(self);
+static BOOL IsGraphQLHost(NSString *host) {
+    return host.length && [host caseInsensitiveCompare:@"gql.twitch.tv"] == NSOrderedSame;
 }
 
-@end
-
-
-// ────────────────────────────────────────────────────────────
-// MARK: - Hook NSURLSession (réponses API GraphQL Twitch)
-// ────────────────────────────────────────────────────────────
-
-// Définie plus bas avec le hook delegate Apollo. Le chemin NSURLSession sans
-// completion est justement emprunté au moment où Apollo crée sa requête :
-// c'est donc également le dernier point fiable pour installer son swizzle si
-// le framework n'était pas encore chargé au constructeur du tweak.
-static BOOL tpk_try_swizzle_apollo_gql(void);
-
-static NSString *const kTPKVAFTInternalHeader = @"X-TAS-Internal";
-
-static BOOL tpk_requestTargetsTwitchGQL(NSURLRequest *request) {
-    // Les requêtes GQL privées de VAFT utilisent leur propre Client-ID : elles
-    // ne doivent jamais alimenter le couple de credentials destiné à Helix.
-    NSString *host = request.URL.host;
-    return host.length && [host caseInsensitiveCompare:@"gql.twitch.tv"] == NSOrderedSame &&
-        ![request valueForHTTPHeaderField:kTPKVAFTInternalHeader].length;
+static BOOL IsTwitchCredentialRequest(NSURLRequest *request) {
+    NSURL *url = request.URL;
+    return [url.scheme.lowercaseString isEqualToString:@"https"] && IsGraphQLHost(url.host) &&
+        !url.user && !url.password && (!url.port || url.port.integerValue == 443) &&
+        ![request valueForHTTPHeaderField:InternalVAFTHeader].length;
 }
 
-static NSString *tpk_HTTPHeaderValue(NSDictionary<NSString *, NSString *> *headers,
-                                      NSString *expectedField) {
-    for (NSString *field in headers) {
-        if ([field caseInsensitiveCompare:expectedField] == NSOrderedSame) {
-            NSString *value = headers[field];
-            return [value isKindOfClass:[NSString class]] ? value : nil;
+static NSString *Header(NSDictionary *fields, NSString *name) {
+    for (id key in fields) {
+        if ([key isKindOfClass:NSString.class] && [key caseInsensitiveCompare:name] == NSOrderedSame) {
+            id value = fields[key];
+            return [value isKindOfClass:NSString.class] ? value : nil;
         }
     }
     return nil;
 }
 
-// Capture le couple provenant de LA MEME requête GQL. Sauvegarder les deux
-// valeurs atomiquement est important : les hooks partiels peuvent sinon
-// associer un nouveau token à un ancien Client-ID (Helix répond alors 401).
-static void tpk_captureTwitchCredentialsFromGQLRequest(NSURLRequest *request) {
-    if (!tpk_requestTargetsTwitchGQL(request)) return;
-    TPKAutoClaimObserveRequest(request);
+static NSURLRequest *PrepareRequest(NSURLSession *session, NSURLRequest *request, BOOL emoteImages) {
+    if (IsTwitchCredentialRequest(request)) {
+        NSString *token = [request valueForHTTPHeaderField:@"Authorization"];
+        NSString *client = [request valueForHTTPHeaderField:@"Client-ID"];
+        NSDictionary *headers = session.configuration.HTTPAdditionalHeaders;
+        if (!Header(headers, InternalVAFTHeader).length) {
+            NSURLRequest *observed = request;
+            if (!token.length || !client.length) {
+                token = token.length ? token : Header(headers, @"Authorization");
+                client = client.length ? client : Header(headers, @"Client-ID");
+                if (token.length && client.length) {
+                    NSMutableURLRequest *effective = [request mutableCopy];
+                    [effective setValue:token forHTTPHeaderField:@"Authorization"];
+                    [effective setValue:client forHTTPHeaderField:@"Client-ID"];
+                    observed = effective;
+                }
+            }
+            if (token.length && client.length) [TPKManager.sharedManager saveTwitchToken:token clientID:client];
+            TPKAutoClaimObserveRequest(observed);
+        }
+    }
+    if (emoteImages) request = TPKChatEmotesImageRequest(request);
 
-    NSString *auth = [request valueForHTTPHeaderField:@"Authorization"];
-    NSString *clientID = [request valueForHTTPHeaderField:@"Client-ID"];
-    if (!auth.length && !clientID.length) return;
-    TPKManager *manager = [TPKManager sharedManager];
-    if (auth.length && clientID.length) {
-        [manager saveTwitchToken:auth clientID:clientID];
-    } else {
-        if (auth.length) [manager tpk_captureAuthorizationHeader:auth context:request];
-        if (clientID.length) [manager tpk_captureClientIDHeader:clientID context:request];
+    BOOL blocked = NO;
+    NSURLRequest *prepared = TPKAdblockPrepareRequest(request, &blocked);
+    return blocked ? nil : prepared;
+}
+
+static _Thread_local void *PreparedSession;
+static _Thread_local void *PreparedRequest;
+
+static BOOL IsNestedRequest(NSURLSession *session, NSURLRequest *request) {
+    return PreparedSession == (__bridge void *)session &&
+        (PreparedRequest == (__bridge void *)request || [request isEqual:(__bridge NSURLRequest *)PreparedRequest]);
+}
+
+static BOOL IsNestedURL(NSURLSession *session, NSURL *url) {
+    return PreparedSession == (__bridge void *)session &&
+        [((__bridge NSURLRequest *)PreparedRequest).URL isEqual:url];
+}
+
+static NSURLRequest *ImageRequestForURL(NSURL *url) {
+    if (TPKEmoteImageProviderURL(url)) return [NSURLRequest requestWithURL:url];
+    if (![url.host.lowercaseString isEqualToString:@"static-cdn.jtvnw.net"]) return nil;
+    NSURLRequest *request = TPKChatEmotesImageRequest([NSURLRequest requestWithURL:url]);
+    return [request.URL isEqual:url] ? nil : request;
+}
+
+static id CreatePreparedTask(NSURLSession *session, NSURLRequest *request, id (^create)(void)) {
+    void *previousSession = PreparedSession;
+    void *previousRequest = PreparedRequest;
+    PreparedSession = (__bridge void *)session;
+    PreparedRequest = (__bridge void *)request;
+    @try {
+        return create();
+    } @finally {
+        PreparedSession = previousSession;
+        PreparedRequest = previousRequest;
     }
 }
 
-@interface NSURLSession (TPK)
-- (NSURLSessionDataTask *)tpk_dataTaskWithRequest:(NSURLRequest *)request
-                                 completionHandler:(void (^)(NSData *, NSURLResponse *, NSError *))completionHandler;
-- (NSURLSessionDataTask *)tpk_dataTaskWithURL:(NSURL *)url
-                             completionHandler:(void (^)(NSData *, NSURLResponse *, NSError *))completionHandler;
-// Variante SANS completion handler — c'est celle-ci qu'utilise Apollo en
-// interne pour ses requêtes delegate-based (voir plus bas, hook
-// Apollo.URLSessionClient). Les hooks delegate ne donnent ensuite accès qu'à
-// la réponse, pas au corps de la requête sortante.
-- (NSURLSessionDataTask *)tpk_dataTaskWithRequest:(NSURLRequest *)request;
-- (NSURLSessionUploadTask *)tpk_uploadTaskWithRequest:(NSURLRequest *)request
-                                              fromData:(NSData *)bodyData;
-@end
+typedef void (^TPKTaskCompletion)(NSData *, NSURLResponse *, NSError *);
 
-@implementation NSURLSession (TPK)
+static BOOL SuccessfulHTTP(NSURLResponse *response) {
+    if (![response isKindOfClass:NSHTTPURLResponse.class]) return NO;
+    NSInteger status = ((NSHTTPURLResponse *)response).statusCode;
+    return status >= 200 && status < 300;
+}
+
+static TPKTaskCompletion GraphQLCompletion(NSURLRequest *request, TPKTaskCompletion completion) {
+    BOOL picker = TPKNativePickerRequestMatches(request);
+    TPKChannelContext *context = picker ? TPKCurrentChannelContext() : nil;
+    return ^(NSData *data, NSURLResponse *response, NSError *error) {
+        if (!error) {
+            BOOL success = SuccessfulHTTP(response);
+            if (success) TPKAutoClaimObserveResponse(request, data);
+            if (data) data = TPKAdblockTransformResponseData(data, request);
+            if (success && picker) data = TPKNativePickerTransform(data, request, context);
+            if (success) data = TPKVODEmotesTransform(data, request);
+        }
+        completion(data, response, error);
+    };
+}
+
+@implementation NSURLSession (TPKRuntimeRequests)
 
 - (NSURLSessionDataTask *)tpk_dataTaskWithRequest:(NSURLRequest *)request {
-    // A proxy-configured fallback session re-enters this same concrete
-    // NSURLSession class. Let it reach Apple's implementation directly.
-    if (TPKAdblockIsInternalProxyDispatch()) {
+    if (TPKAdblockIsInternalProxyDispatch() || TPKEmoteImageRequestIsInternal(request) || IsNestedRequest(self, request))
         return [self tpk_dataTaskWithRequest:request];
-    }
-    tpk_captureTwitchCredentialsFromGQLRequest(request);
-    request = TPKChatEmotesImageRequest(request);
-    BOOL blocked = NO;
-    request = TPKAdblockPrepareRequest(request, &blocked);
-    if (blocked) return nil;
+    request = PrepareRequest(self, request, YES);
+    if (!request) return nil;
 
-    // Apollo uses the delegate API, so install its response hook before the
-    // first request is sent.
-    tpk_try_swizzle_apollo_gql();
-    NSURLSessionDataTask *task = TPKAdblockCreateConnectTaskIfNeeded(self, request);
-    if (!task) task = [self tpk_dataTaskWithRequest:request];
+    if (IsGraphQLHost(request.URL.host)) InstallGraphQLDelegates();
+    NSURLSession *session = TPKEmoteImageProviderURL(request.URL) && self == NSURLSession.sharedSession
+        ? TPKEmoteImageSession() : self;
+    NSURLSessionDataTask *task = TPKAdblockCreateConnectTaskIfNeeded(self, request)
+        ?: CreatePreparedTask(session, request, ^{
+            return session == self ? [self tpk_dataTaskWithRequest:request] : [session dataTaskWithRequest:request];
+        });
     TPKVODEmotesTrack(task, request);
-    TPKVODEmotesNoteSession(task, self);
+    TPKVODEmotesNoteSession(task, session);
     return task;
 }
-- (NSURLSessionDataTask *)tpk_dataTaskWithRequest:(NSURLRequest *)request
-                                 completionHandler:(void (^)(NSData *, NSURLResponse *, NSError *))completionHandler {
-    if (TPKAdblockIsInternalProxyDispatch()) {
-        return [self tpk_dataTaskWithRequest:request completionHandler:completionHandler];
+
+- (NSURLSessionDataTask *)tpk_dataTaskWithRequest:(NSURLRequest *)request completionHandler:(TPKTaskCompletion)completion {
+    if (TPKAdblockIsInternalProxyDispatch() || TPKEmoteImageRequestIsInternal(request) || IsNestedRequest(self, request))
+        return [self tpk_dataTaskWithRequest:request completionHandler:completion];
+    request = PrepareRequest(self, request, YES);
+    if (!request) return nil;
+
+    if (completion && IsGraphQLHost(request.URL.host)) {
+        return CreatePreparedTask(self, request, ^{
+            return [self tpk_dataTaskWithRequest:request completionHandler:GraphQLCompletion(request, completion)];
+        });
     }
-    tpk_captureTwitchCredentialsFromGQLRequest(request);
-    request = TPKChatEmotesImageRequest(request);
-    BOOL blocked = NO;
-    request = TPKAdblockPrepareRequest(request, &blocked);
-    if (blocked) return nil;
-    if ([request.URL.host isEqualToString:@"gql.twitch.tv"] && completionHandler) {
-        void (^wrapped)(NSData *, NSURLResponse *, NSError *) =
-            ^(NSData *data, NSURLResponse *response, NSError *error) {
-                if (!error && [response isKindOfClass:NSHTTPURLResponse.class]) {
-                    NSInteger status = ((NSHTTPURLResponse *)response).statusCode;
-                    if (status >= 200 && status < 300) TPKAutoClaimObserveResponse(request, data);
-                }
-                NSData *filteredData = data && !error
-                    ? TPKAdblockTransformResponseData(data, request) : data;
-                completionHandler(!error ? TPKVODEmotesTransform(filteredData, request) : filteredData, response, error);
-            };
-        return [self tpk_dataTaskWithRequest:request completionHandler:wrapped];
-    }
-    NSURLSessionDataTask *proxyTask =
-        TPKAdblockCreateConnectTaskWithCompletionIfNeeded(
-            self, request, completionHandler);
-    if (proxyTask) return proxyTask;
-    return [self tpk_dataTaskWithRequest:request completionHandler:completionHandler];
+
+    NSURLSession *session = TPKEmoteImageProviderURL(request.URL) && self == NSURLSession.sharedSession
+        ? TPKEmoteImageSession() : self;
+    return TPKAdblockCreateConnectTaskWithCompletionIfNeeded(self, request, completion)
+        ?: CreatePreparedTask(session, request, ^{
+            return session == self ? [self tpk_dataTaskWithRequest:request completionHandler:completion]
+                : [session dataTaskWithRequest:request completionHandler:completion];
+        });
 }
 
-- (NSURLSessionDataTask *)tpk_dataTaskWithURL:(NSURL *)url
-                             completionHandler:(void (^)(NSData *, NSURLResponse *, NSError *))completionHandler {
-    NSURLRequest *imageRequest = TPKChatEmotesImageRequest([NSURLRequest requestWithURL:url]);
-    if (![imageRequest.URL isEqual:url])
-        return [self dataTaskWithRequest:imageRequest completionHandler:completionHandler];
-    if (TPKAdblockIsEnabled() &&
-        (TPKAdblockIsAdHost(url.host) || TPKAdblockIsMasterPlaylistHost(url.host))) {
-        return [self dataTaskWithRequest:[NSURLRequest requestWithURL:url]
-                       completionHandler:completionHandler];
+- (NSURLSessionDataTask *)tpk_dataTaskWithURL:(NSURL *)url completionHandler:(TPKTaskCompletion)completion {
+    if (!TPKAdblockIsInternalProxyDispatch() && !IsNestedURL(self, url)) {
+        NSURLRequest *image = ImageRequestForURL(url);
+        if (image) return [self dataTaskWithRequest:image completionHandler:completion];
+        NSString *host = url.host;
+        if (TPKAdblockIsEnabled() && (TPKAdblockIsAdHost(host) || TPKAdblockIsMasterPlaylistHost(host))) {
+            return [self dataTaskWithRequest:[NSURLRequest requestWithURL:url] completionHandler:completion];
+        }
     }
-    return [self tpk_dataTaskWithURL:url completionHandler:completionHandler];
+    return [self tpk_dataTaskWithURL:url completionHandler:completion];
 }
 
-- (NSURLSessionUploadTask *)tpk_uploadTaskWithRequest:(NSURLRequest *)request
-                                              fromData:(NSData *)bodyData {
-    if (TPKAdblockIsInternalProxyDispatch())
-        return [self tpk_uploadTaskWithRequest:request fromData:bodyData];
-    tpk_captureTwitchCredentialsFromGQLRequest(request);
-    BOOL blocked = NO;
-    request = TPKAdblockPrepareRequest(request, &blocked);
-    if (blocked) return nil;
-    NSData *preparedBody = TPKAdblockTransformRequestData(bodyData, request);
-    return [self tpk_uploadTaskWithRequest:request fromData:preparedBody];
+- (NSURLSessionDataTask *)tpk_dataTaskWithURL:(NSURL *)url {
+    if (!TPKAdblockIsInternalProxyDispatch() && !IsNestedURL(self, url)) {
+        NSURLRequest *image = ImageRequestForURL(url);
+        if (image) return [self dataTaskWithRequest:image];
+    }
+    return [self tpk_dataTaskWithURL:url];
 }
 
-@end
-
-
-// ────────────────────────────────────────────────────────────
-// MARK: - Hook Apollo.URLSessionClient (GraphQL réel, delegate-based)
-// ────────────────────────────────────────────────────────────
-//
-// Le client Apollo de Twitch utilise l'API delegate de NSURLSession pour les
-// réponses GraphQL, ce qui nécessite un hook séparé de celui des callbacks.
-//
-// Raison confirmée dans le binaire (pas une hypothèse) :
-//   @rpath/TwitchApollo.framework/TwitchApollo
-//   Apollo.URLSessionClient                          (classe réelle)
-//   TwitchKit.TKGraphQL.urlSessionClient              (Twitch s'en sert)
-//   URLSession:dataTask:didReceiveData:                (sélecteur réel)
-//   urlSession(_:task:didCompleteWithError:)           (signature réelle)
-//
-// Twitch embarque son propre framework Apollo (le client GraphQL open-source
-// standard), et Apollo-iOS pilote ses requêtes via l'API delegate.
-
-@interface NSObject (TPKApolloDelegate)
-- (void)tpk_apolloURLSession:(NSURLSession *)session
-                      dataTask:(NSURLSessionDataTask *)dataTask
-                didReceiveData:(NSData *)data;
-- (void)tpk_apolloURLSession:(NSURLSession *)session
-                          task:(NSURLSessionTask *)task
-          didCompleteWithError:(NSError *)error;
-@end
-
-@implementation NSObject (TPKApolloDelegate)
-
-- (void)tpk_apolloURLSession:(NSURLSession *)session
-                      dataTask:(NSURLSessionDataTask *)dataTask
-                didReceiveData:(NSData *)data {
-    TPKAutoClaimReceiveData(dataTask, data);
-    NSString *host = dataTask.currentRequest.URL.host ?: dataTask.originalRequest.URL.host;
-    NSURLRequest *request = dataTask.currentRequest ?: dataTask.originalRequest;
-    NSData *filteredData = [host isEqualToString:@"gql.twitch.tv"]
-        ? TPKAdblockTransformResponseData(data, request) : data;
-    // Pass the transformed data to Apollo's original delegate implementation.
-    BOOL buffered = TPKVODEmotesReceive(dataTask, filteredData, ^(NSData *prefix) {
-        [self tpk_apolloURLSession:session dataTask:dataTask didReceiveData:prefix];
+- (NSURLSessionUploadTask *)tpk_uploadTaskWithRequest:(NSURLRequest *)request fromData:(NSData *)body {
+    if (TPKAdblockIsInternalProxyDispatch() || TPKEmoteImageRequestIsInternal(request) || IsNestedRequest(self, request))
+        return [self tpk_uploadTaskWithRequest:request fromData:body];
+    request = PrepareRequest(self, request, NO);
+    if (!request) return nil;
+    return CreatePreparedTask(self, request, ^{
+        return [self tpk_uploadTaskWithRequest:request fromData:TPKAdblockTransformRequestData(body, request)];
     });
-    if (!buffered) [self tpk_apolloURLSession:session dataTask:dataTask didReceiveData:filteredData];
 }
 
-- (void)tpk_apolloURLSession:(NSURLSession *)session
-                          task:(NSURLSessionTask *)task
-          didCompleteWithError:(NSError *)error {
-    TPKAutoClaimCompleteTask(task, error);
+@end
+
+#pragma mark - GraphQL delegates
+
+typedef void (^TPKResponseSink)(NSData *);
+static _Thread_local void *ForwardedGraphQLTask;
+
+static void ForwardGraphQL(NSURLSessionTask *task, dispatch_block_t deliver) {
+    void *previous = ForwardedGraphQLTask;
+    ForwardedGraphQLTask = (__bridge void *)task;
+    @try {
+        deliver();
+    } @finally {
+        ForwardedGraphQLTask = previous;
+    }
+}
+
+static void DeliverVODChunk(NSURLSessionDataTask *task, NSData *data, TPKResponseSink sink) {
+    if (!SuccessfulHTTP(task.response) || !TPKVODEmotesReceive(task, data, sink)) sink(data);
+}
+
+static void FinishVODResponse(NSURLSessionTask *task, NSError *error, TPKResponseSink sink) {
     NSData *data = TPKVODEmotesComplete(task, error);
-    if (data) [self tpk_apolloURLSession:session dataTask:(NSURLSessionDataTask *)task didReceiveData:data];
-    [self tpk_apolloURLSession:session task:task didCompleteWithError:error];
+    if (data) sink(data);
 }
 
-@end
+static char ApolloFeedBufferKey;
+static const NSUInteger ApolloFeedLimit = 2 * 1024 * 1024;
 
-// Swizzle direct sur Apollo.URLSessionClient — classe concrète connue par
-// son nom exact (confirmé dans le binaire), pas besoin de sonder une
-// instance comme pour NSURLSessionWebSocketTask (qui est un vrai cluster
-// de classes abstrait ; Apollo.URLSessionClient est une classe concrète
-// normale, instanciée directement par Apollo).
-static BOOL s_tpkApolloGQLSwizzled = NO;
-static atomic_bool s_tpkNetworkDelegatesReady;
-
-@interface NSObject (TPKVODNativeDelegate)
-- (void)tpk_vodTKSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data;
-- (void)tpk_vodTKSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error;
-@end
-
-@implementation NSObject (TPKVODNativeDelegate)
-- (void)tpk_vodTKSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
-    TPKAutoClaimReceiveData(task, data);
-    BOOL buffered = TPKVODEmotesReceive(task, data, ^(NSData *prefix) {
-        [self tpk_vodTKSession:session dataTask:task didReceiveData:prefix];
-    });
-    if (!buffered) [self tpk_vodTKSession:session dataTask:task didReceiveData:data];
-}
-- (void)tpk_vodTKSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
-    TPKAutoClaimCompleteTask(task, error);
-    NSData *data = TPKVODEmotesComplete(task, error);
-    if (data) [self tpk_vodTKSession:session dataTask:(NSURLSessionDataTask *)task didReceiveData:data];
-    [self tpk_vodTKSession:session task:task didCompleteWithError:error];
-}
-@end
-
-static BOOL tpk_installVODNativeDelegate(void) {
-    static BOOL installed;
-    if (installed) return YES;
-    Class cls = NSClassFromString(@"_TtC9TwitchKit18TKURLSessionClient");
-    SEL data = @selector(URLSession:dataTask:didReceiveData:);
-    SEL completion = @selector(URLSession:task:didCompleteWithError:);
-    Method dataMethod = class_getInstanceMethod(cls, data);
-    Method completionMethod = class_getInstanceMethod(cls, completion);
-    if (!dataMethod || !completionMethod) return NO;
-    // Keep inherited callbacks on this class before exchanging implementations.
-    class_addMethod(cls, data, method_getImplementation(dataMethod), method_getTypeEncoding(dataMethod));
-    class_addMethod(cls, completion, method_getImplementation(completionMethod), method_getTypeEncoding(completionMethod));
-    tpk_swizzle(cls, NSObject.class, data, @selector(tpk_vodTKSession:dataTask:didReceiveData:));
-    tpk_swizzle(cls, NSObject.class, completion, @selector(tpk_vodTKSession:task:didCompleteWithError:));
-    installed = YES;
+static BOOL BufferApolloFeed(NSURLSessionDataTask *task, NSData *data, TPKResponseSink flush) {
+    id state = objc_getAssociatedObject(task, &ApolloFeedBufferKey);
+    if (state == NSNull.null) return NO;
+    NSMutableData *buffer = state;
+    if (!buffer) {
+        NSURLRequest *request = task.currentRequest ?: task.originalRequest;
+        if (!SuccessfulHTTP(task.response) || !IsTwitchCredentialRequest(request) ||
+            ![request.URL.path isEqualToString:@"/gql"] ||
+            (!TPKAdblockFeedAdsFilteringEnabled() && !tpk_keepLiveFeedPlayingEnabled())) {
+            objc_setAssociatedObject(task, &ApolloFeedBufferKey, NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return NO;
+        }
+        buffer = [NSMutableData data];
+        objc_setAssociatedObject(task, &ApolloFeedBufferKey, buffer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (data.length > ApolloFeedLimit - buffer.length) {
+        objc_setAssociatedObject(task, &ApolloFeedBufferKey, NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (buffer.length) flush(buffer);
+        return NO;
+    }
+    [buffer appendData:data];
     return YES;
 }
 
-static BOOL tpk_try_swizzle_apollo_gql(void) {
-    if (atomic_load(&s_tpkNetworkDelegatesReady)) return YES;
-    @synchronized ([TPKManager class]) {
-        BOOL vodReady = tpk_installVODNativeDelegate();
-        if (s_tpkApolloGQLSwizzled) {
-            if (vodReady) atomic_store(&s_tpkNetworkDelegatesReady, true);
-            return YES;
+@implementation NSObject (TPKRuntimeGraphQL)
+
+- (void)tpk_apolloURLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
+    if (ForwardedGraphQLTask == (__bridge void *)task) {
+        [self tpk_apolloURLSession:session dataTask:task didReceiveData:data];
+        return;
+    }
+    TPKAutoClaimReceiveData(task, data);
+    TPKResponseSink original = ^(NSData *chunk) {
+        ForwardGraphQL(task, ^{ [self tpk_apolloURLSession:session dataTask:task didReceiveData:chunk]; });
+    };
+    TPKResponseSink deliver = ^(NSData *chunk) { DeliverVODChunk(task, chunk, original); };
+    if (!BufferApolloFeed(task, data, deliver)) deliver(data);
+}
+
+- (void)tpk_apolloURLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    if (ForwardedGraphQLTask == (__bridge void *)task) {
+        [self tpk_apolloURLSession:session task:task didCompleteWithError:error];
+        return;
+    }
+    TPKAutoClaimCompleteTask(task, error);
+    TPKResponseSink original = ^(NSData *chunk) {
+        ForwardGraphQL(task, ^{ [self tpk_apolloURLSession:session dataTask:(NSURLSessionDataTask *)task didReceiveData:chunk]; });
+    };
+    id buffer = objc_getAssociatedObject(task, &ApolloFeedBufferKey);
+    objc_setAssociatedObject(task, &ApolloFeedBufferKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if ([buffer isKindOfClass:NSData.class] && [buffer length]) {
+        if (!error && SuccessfulHTTP(task.response)) {
+            NSData *filtered = TPKAdblockTransformResponseDataForTransport(buffer,
+                task.currentRequest ?: task.originalRequest, @"Apollo");
+            DeliverVODChunk((NSURLSessionDataTask *)task, filtered, original);
+        } else {
+            original(buffer);
         }
+    }
+    FinishVODResponse(task, error, original);
+    ForwardGraphQL(task, ^{ [self tpk_apolloURLSession:session task:task didCompleteWithError:error]; });
+}
 
-        Class apolloClass = NSClassFromString(@"Apollo.URLSessionClient");
-        if (!apolloClass) return NO;
+- (void)tpk_vodTKSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
+    if (ForwardedGraphQLTask == (__bridge void *)task) {
+        [self tpk_vodTKSession:session dataTask:task didReceiveData:data];
+        return;
+    }
+    TPKAutoClaimReceiveData(task, data);
+    TPKResponseSink original = ^(NSData *chunk) {
+        ForwardGraphQL(task, ^{ [self tpk_vodTKSession:session dataTask:task didReceiveData:chunk]; });
+    };
+    TPKResponseSink deliver = ^(NSData *chunk) { DeliverVODChunk(task, chunk, original); };
+    if (!TPKChatResponseReceive(task, data, YES, deliver)) deliver(data);
+}
 
-        SEL dataOriginal = @selector(URLSession:dataTask:didReceiveData:);
-        SEL dataReplacement = @selector(tpk_apolloURLSession:dataTask:didReceiveData:);
-        SEL completionOriginal = @selector(URLSession:task:didCompleteWithError:);
-        SEL completionReplacement = @selector(tpk_apolloURLSession:task:didCompleteWithError:);
-        if (!class_getInstanceMethod(apolloClass, dataOriginal) ||
-            !class_getInstanceMethod(apolloClass, completionOriginal) ||
-            !class_getInstanceMethod([NSObject class], dataReplacement) ||
-            !class_getInstanceMethod([NSObject class], completionReplacement)) {
-            return NO;
+- (void)tpk_vodTKSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    if (ForwardedGraphQLTask == (__bridge void *)task) {
+        [self tpk_vodTKSession:session task:task didCompleteWithError:error];
+        return;
+    }
+    TPKAutoClaimCompleteTask(task, error);
+    TPKResponseSink original = ^(NSData *chunk) {
+        ForwardGraphQL(task, ^{ [self tpk_vodTKSession:session dataTask:(NSURLSessionDataTask *)task didReceiveData:chunk]; });
+    };
+    void (^finish)(void) = ^{
+        FinishVODResponse(task, error, original);
+        ForwardGraphQL(task, ^{ [self tpk_vodTKSession:session task:task didCompleteWithError:error]; });
+    };
+    if (!TPKChatResponseComplete(session, task, error, YES, ^(NSData *chunk) {
+        DeliverVODChunk((NSURLSessionDataTask *)task, chunk, original);
+    }, finish)) finish();
+}
+
+@end
+
+static BOOL InstallDelegate(Class target, SEL receiveAlias, SEL completeAlias) {
+    SEL receive = @selector(URLSession:dataTask:didReceiveData:);
+    SEL complete = @selector(URLSession:task:didCompleteWithError:);
+    if (!InstallHook(target, NSObject.class, receive, receiveAlias, YES) ||
+        !InstallHook(target, NSObject.class, complete, completeAlias, YES)) return NO;
+    return InstallHook(target, NSObject.class, receive, receiveAlias, NO) &&
+        InstallHook(target, NSObject.class, complete, completeAlias, NO);
+}
+
+static BOOL InstallGraphQLDelegates(void) {
+    static atomic_bool ready;
+    static BOOL apolloInstalled, twitchKitInstalled;
+    if (atomic_load(&ready)) return YES;
+    @synchronized (NSURLSession.class) {
+        if (!twitchKitInstalled) {
+            Class twitchKit = NSClassFromString(@"TwitchKit.TKURLSessionClient")
+                ?: NSClassFromString(@"_TtC9TwitchKit18TKURLSessionClient");
+            twitchKitInstalled = InstallDelegate(twitchKit,
+                @selector(tpk_vodTKSession:dataTask:didReceiveData:), @selector(tpk_vodTKSession:task:didCompleteWithError:));
         }
-
-        // Poser le garde avant les échanges : tous les essais sont exécutés
-        // sur le main thread, mais le constructeur peut avoir commencé hors
-        // main. Le bloc synchronized empêche aussi un double échange inverse.
-        s_tpkApolloGQLSwizzled = YES;
-        tpk_swizzle(apolloClass, [NSObject class], dataOriginal, dataReplacement);
-        tpk_swizzle(apolloClass, [NSObject class], completionOriginal, completionReplacement);
-        TPKChatHighlightsInstallApollo(apolloClass);
-        if (vodReady) atomic_store(&s_tpkNetworkDelegatesReady, true);
-        return YES;
+        if (!apolloInstalled) {
+            Class apollo = NSClassFromString(@"Apollo.URLSessionClient");
+            apolloInstalled = InstallDelegate(apollo, @selector(tpk_apolloURLSession:dataTask:didReceiveData:),
+                @selector(tpk_apolloURLSession:task:didCompleteWithError:));
+            if (apolloInstalled) TPKChatHighlightsInstallApollo(apollo);
+        }
+        BOOL installed = apolloInstalled && twitchKitInstalled;
+        if (installed) atomic_store(&ready, true);
+        return installed;
     }
 }
 
-static void tpk_swizzle_apollo_gql(void) {
-    if (tpk_try_swizzle_apollo_gql()) return;
+static void InstallSessionClass(Class target) {
+    tpk_swizzle(target, NSURLSession.class, @selector(dataTaskWithRequest:), @selector(tpk_dataTaskWithRequest:));
+    tpk_swizzle(target, NSURLSession.class, @selector(dataTaskWithRequest:completionHandler:),
+        @selector(tpk_dataTaskWithRequest:completionHandler:));
+    tpk_swizzle(target, NSURLSession.class, @selector(dataTaskWithURL:completionHandler:),
+        @selector(tpk_dataTaskWithURL:completionHandler:));
+    tpk_swizzle(target, NSURLSession.class, @selector(dataTaskWithURL:), @selector(tpk_dataTaskWithURL:));
+    tpk_swizzle(target, NSURLSession.class, @selector(uploadTaskWithRequest:fromData:),
+        @selector(tpk_uploadTaskWithRequest:fromData:));
+}
 
-    // TwitchApollo peut être chargé après le constructeur du tweak. Un échec
-    // initial ne doit plus condamner l'acquisition des images de monnaie pour
-    // toute la session. Les essais sont bornés et la fonction est idempotente.
-    NSArray<NSNumber *> *delays = @[@0.5, @2.0, @5.0, @10.0];
-    [delays enumerateObjectsUsingBlock:^(NSNumber *delay, NSUInteger index,
-                                          __unused BOOL *stop) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                       (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            if (!tpk_try_swizzle_apollo_gql() && index == delays.count - 1) {
-                [[TPKManager sharedManager]
-                    log:@"⚠️ Apollo.URLSessionClient toujours introuvable — images de monnaie indisponibles"];
-            }
-        });
+static void InstallNetworkHooks(void) {
+    NSURLSessionConfiguration *standard = NSURLSessionConfiguration.defaultSessionConfiguration;
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:standard];
+    InstallSessionClass(object_getClass(session));
+    InstallSessionClass(object_getClass(NSURLSession.sharedSession));
+    [session finishTasksAndInvalidate];
+
+    if (!InstallGraphQLDelegates()) {
+        for (NSNumber *seconds in @[@0.5, @2, @5, @10]) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds.doubleValue * NSEC_PER_SEC)),
+                dispatch_get_main_queue(), ^{
+                    if (!InstallGraphQLDelegates() && seconds.intValue == 10)
+                        [TPKManager.sharedManager log:@"⚠️ A Twitch GraphQL delegate is unavailable"];
+                });
+        }
+    }
+}
+
+#pragma mark - Chat sockets
+
+static NSString *SocketText(id payload) {
+    if ([payload isKindOfClass:NSString.class]) return payload;
+    if ([payload isKindOfClass:NSData.class])
+        return [[NSString alloc] initWithData:payload encoding:NSUTF8StringEncoding];
+    return nil;
+}
+
+static NSString *const Keepalive = @"{\"type\":\"keepalive\"}";
+
+typedef void (^TPKWebSocketCompletion)(NSURLSessionWebSocketMessage *, NSError *);
+
+@implementation NSURLSessionWebSocketTask (TPKRuntimeChat)
+
+- (void)tpk_receiveMessageWithCompletionHandler:(TPKWebSocketCompletion)completion {
+    [self tpk_receiveMessageWithCompletionHandler:^(NSURLSessionWebSocketMessage *message, NSError *error) {
+        if (error || !message) {
+            completion(message, error);
+            return;
+        }
+        BOOL binary = message.type == NSURLSessionWebSocketMessageTypeData;
+        NSString *text = binary ? SocketText(message.data) : message.string;
+        if (text && TPKShouldHideHypeTrainFrame(text)) {
+            NSURLSessionWebSocketMessage *replacement = binary
+                ? [[NSURLSessionWebSocketMessage alloc] initWithData:[Keepalive dataUsingEncoding:NSUTF8StringEncoding]]
+                : [[NSURLSessionWebSocketMessage alloc] initWithString:Keepalive];
+            completion(replacement, nil);
+            return;
+        }
+        if (text) TPKAutoClaimObserveFrame(text);
+        completion(TPKChatEmotesReceiveLegacy(self, message), nil);
     }];
 }
 
-
-// ────────────────────────────────────────────────────────────
-// MARK: - Hook NSURLSessionWebSocketTask (chat IRC Twitch)
-// ────────────────────────────────────────────────────────────
-
-@interface NSURLSessionWebSocketTask (TPK)
-- (void)tpk_receiveMessageWithCompletionHandler:
-    (void (^)(NSURLSessionWebSocketMessage *, NSError *))completionHandler;
 @end
 
-@implementation NSURLSessionWebSocketTask (TPK)
+@implementation NSObject (TPKRuntimeRNChat)
 
-// Compat UIKit : réception IRC native conservée jusqu'à la migration complète RN.
-- (void)tpk_receiveMessageWithCompletionHandler:
-    (void (^)(NSURLSessionWebSocketMessage *, NSError *))completionHandler {
-    void (^wrappedHandler)(NSURLSessionWebSocketMessage *, NSError *) =
-        ^(NSURLSessionWebSocketMessage *message, NSError *error) {
-            if (!error && message) {
-                NSString *textToProcess = nil;
-                if (message.type == NSURLSessionWebSocketMessageTypeString) {
-                    textToProcess = message.string;
-                } else if (message.type == NSURLSessionWebSocketMessageTypeData) {
-                    textToProcess = [[NSString alloc] initWithData:message.data
-                                                          encoding:NSUTF8StringEncoding];
-                }
-
-                if (textToProcess) {
-                    if (TPKShouldHideHypeTrainFrame(textToProcess)) {
-                        NSString *keepalive = @"{\"type\":\"keepalive\"}";
-                        NSURLSessionWebSocketMessage *replacement = message.type == NSURLSessionWebSocketMessageTypeData
-                            ? [[NSURLSessionWebSocketMessage alloc] initWithData:[keepalive dataUsingEncoding:NSUTF8StringEncoding]]
-                            : [[NSURLSessionWebSocketMessage alloc] initWithString:keepalive];
-                        completionHandler(replacement, nil);
-                        return;
-                    }
-                    TPKAutoClaimObserveFrame(textToProcess);
-                }
-            }
-            completionHandler(message && !error ? TPKChatEmotesReceiveLegacy(self, message) : message, error);
-        };
-    [self tpk_receiveMessageWithCompletionHandler:wrappedHandler];
-}
-
-@end
-
-
-
-// ────────────────────────────────────────────────────────────
-// MARK: - Interception du token Twitch (2 points de capture)
-// ────────────────────────────────────────────────────────────
-//
-// Le hook sur dataTaskWithRequest: ne voit QUE les headers posés directement
-// sur l'objet NSURLRequest. Si Twitch configure Authorization/Client-ID au
-// niveau de la session (HTTPAdditionalHeaders), ils n'apparaissent jamais
-// sur la requête individuelle. On capture donc à la source, aux deux
-// endroits possibles où ces headers peuvent être écrits.
-
-@interface NSMutableURLRequest (TPKTokenCapture)
-- (void)tpk_setValue:(NSString *)value forHTTPHeaderField:(NSString *)field;
-- (void)tpk_setAllHTTPHeaderFields:(NSDictionary<NSString *, NSString *> *)headerFields;
-@end
-
-@implementation NSMutableURLRequest (TPKTokenCapture)
-- (void)tpk_setValue:(NSString *)value forHTTPHeaderField:(NSString *)field {
-    // La capture globale voyait aussi l'Authorization Basic injectée par le
-    // proxy adblock. Restreindre aux requêtes GQL empêche tout service tiers
-    // (proxy compris) d'écraser le token Twitch destiné à Helix.
-    if (value.length && tpk_requestTargetsTwitchGQL(self)) {
-        if ([field caseInsensitiveCompare:@"Authorization"] == NSOrderedSame) {
-            [[TPKManager sharedManager] tpk_captureAuthorizationHeader:value context:self];
-        } else if ([field caseInsensitiveCompare:@"Client-ID"] == NSOrderedSame) {
-            [[TPKManager sharedManager] tpk_captureClientIDHeader:value context:self];
-        }
-    }
-    [self tpk_setValue:value forHTTPHeaderField:field];
-}
-
-// Beaucoup de code (surtout en Swift : `request.allHTTPHeaderFields = [...]`)
-// pose TOUS les headers d'un coup via cette méthode plutôt que field par
-// field — sans ce hook, ce cas échappe complètement à setValue:forHTTPHeaderField:.
-- (void)tpk_setAllHTTPHeaderFields:(NSDictionary<NSString *, NSString *> *)headerFields {
-    BOOL incomingVAFTInternal =
-        tpk_HTTPHeaderValue(headerFields, kTPKVAFTInternalHeader).length > 0;
-    if (!incomingVAFTInternal && tpk_requestTargetsTwitchGQL(self)) {
-        NSString *auth = tpk_HTTPHeaderValue(headerFields, @"Authorization");
-        NSString *clientID = tpk_HTTPHeaderValue(headerFields, @"Client-ID");
-        TPKManager *manager = [TPKManager sharedManager];
-        if (auth.length && clientID.length) {
-            [manager saveTwitchToken:auth clientID:clientID];
-        } else {
-            if (auth.length) [manager tpk_captureAuthorizationHeader:auth context:self];
-            if (clientID.length) [manager tpk_captureClientIDHeader:clientID context:self];
-        }
-    }
-    [self tpk_setAllHTTPHeaderFields:headerFields];
-}
-@end
-
-@interface NSURLSessionConfiguration (TPKTokenCapture)
-- (void)tpk_setHTTPAdditionalHeaders:(NSDictionary *)headers;
-@end
-
-@implementation NSURLSessionConfiguration (TPKTokenCapture)
-- (void)tpk_setHTTPAdditionalHeaders:(NSDictionary *)headers {
-    NSString *auth = tpk_HTTPHeaderValue(headers, @"Authorization");
-    NSString *clientID = tpk_HTTPHeaderValue(headers, @"Client-ID");
-    TPKManager *manager = [TPKManager sharedManager];
-    if (auth.length && clientID.length) {
-        [manager saveTwitchToken:auth clientID:clientID];
-    } else {
-        if (auth.length) [manager tpk_captureAuthorizationHeader:auth context:self];
-        if (clientID.length) [manager tpk_captureClientIDHeader:clientID context:self];
-    }
-    [self tpk_setHTTPAdditionalHeaders:headers];
-}
-@end
-
-static void tpk_swizzle_token_capture(void) {
-    // NSMutableURLRequest est un class cluster : l'instance réelle créée par
-    // Twitch est une sous-classe privée d'Apple qui a SA PROPRE implémentation
-    // de setValue:forHTTPHeaderField: — swizzler la classe publique de base
-    // ne sert à rien (même piège que NSURLSession, cf. tpk_swizzle_session).
-    // On sonde donc la vraie classe concrète avant de swizzler.
-    NSMutableURLRequest *probeReq = [[NSMutableURLRequest alloc]
-                                      initWithURL:[NSURL URLWithString:@"https://gql.twitch.tv/"]];
-    Class classReq = object_getClass(probeReq);
-    tpk_swizzle(classReq, [NSMutableURLRequest class],
-                 @selector(setValue:forHTTPHeaderField:),
-                 @selector(tpk_setValue:forHTTPHeaderField:));
-    tpk_swizzle(classReq, [NSMutableURLRequest class],
-                 @selector(setAllHTTPHeaderFields:),
-                 @selector(tpk_setAllHTTPHeaderFields:));
-
-    // NSURLSessionConfiguration n'est PAS un class cluster (classe concrète
-    // normale) mais on sonde quand même par prudence/cohérence — et on
-    // couvre les deux variantes (default + ephemeral) au cas où Twitch en
-    // utilise une différente pour ses requêtes GQL.
-    Class classCfgDefault = object_getClass([NSURLSessionConfiguration defaultSessionConfiguration]);
-    Class classCfgEphemeral = object_getClass([NSURLSessionConfiguration ephemeralSessionConfiguration]);
-
-    tpk_swizzle(classCfgDefault, [NSURLSessionConfiguration class],
-                 @selector(setHTTPAdditionalHeaders:),
-                 @selector(tpk_setHTTPAdditionalHeaders:));
-    if (classCfgEphemeral != classCfgDefault) {
-        tpk_swizzle(classCfgEphemeral, [NSURLSessionConfiguration class],
-                     @selector(setHTTPAdditionalHeaders:),
-                     @selector(tpk_setHTTPAdditionalHeaders:));
-    }
-
-}
-
-
-// ────────────────────────────────────────────────────────────
-// MARK: - Swizzle NSURLSession (classe concrète via sonde)
-// ────────────────────────────────────────────────────────────
-
-static void tpk_swizzle_session(void) {
-    SEL selRequest  = @selector(dataTaskWithRequest:completionHandler:);
-    SEL selURL      = @selector(dataTaskWithURL:completionHandler:);
-    SEL selReqOnly  = @selector(dataTaskWithRequest:);
-    SEL selUpload   = @selector(uploadTaskWithRequest:fromData:);
-    SEL swizRequest = @selector(tpk_dataTaskWithRequest:completionHandler:);
-    SEL swizURL     = @selector(tpk_dataTaskWithURL:completionHandler:);
-    SEL swizReqOnly = @selector(tpk_dataTaskWithRequest:);
-    SEL swizUpload  = @selector(tpk_uploadTaskWithRequest:fromData:);
-
-    NSURLSession *probeStd = [NSURLSession sessionWithConfiguration:
-                              [NSURLSessionConfiguration defaultSessionConfiguration]];
-    Class classStd = object_getClass(probeStd);
-    tpk_swizzle(classStd, [NSURLSession class], selRequest, swizRequest);
-    tpk_swizzle(classStd, [NSURLSession class], selURL, swizURL);
-    tpk_swizzle(classStd, [NSURLSession class], selReqOnly, swizReqOnly);
-    tpk_swizzle(classStd, [NSURLSession class], selUpload, swizUpload);
-
-    Class classShared = object_getClass([NSURLSession sharedSession]);
-    if (classShared != classStd) {
-        tpk_swizzle(classShared, [NSURLSession class], selRequest, swizRequest);
-        tpk_swizzle(classShared, [NSURLSession class], selURL, swizURL);
-        tpk_swizzle(classShared, [NSURLSession class], selReqOnly, swizReqOnly);
-        tpk_swizzle(classShared, [NSURLSession class], selUpload, swizUpload);
-    }
-}
-
-
-// ────────────────────────────────────────────────────────────
-// MARK: - Swizzle NSURLSessionWebSocketTask (classe concrète)
-// ────────────────────────────────────────────────────────────
-
-static void tpk_swizzle_websocket(void) {
-    Class wsAbstractClass = NSClassFromString(@"NSURLSessionWebSocketTask");
-    if (!wsAbstractClass) {
-        [[TPKManager sharedManager] log:@"⚠️  NSURLSessionWebSocketTask introuvable"];
-        return;
-    }
-
-    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-    NSURLSession *probeSession = [NSURLSession sessionWithConfiguration:cfg];
-    NSURL *probeURL = [NSURL URLWithString:@"wss://irc-ws.chat.twitch.tv/irc"];
-    NSURLSessionWebSocketTask *probeTask = [probeSession webSocketTaskWithURL:probeURL];
-    Class realWSClass = object_getClass(probeTask);
-    [probeTask cancel];
-
-    tpk_swizzle(realWSClass, wsAbstractClass,
-                 @selector(receiveMessageWithCompletionHandler:),
-                 @selector(tpk_receiveMessageWithCompletionHandler:));
-}
-
-// ────────────────────────────────────────────────────────────
-// MARK: - Socket chat React Native (RCTWebSocketModule)
-// ────────────────────────────────────────────────────────────
-// Enrich native emote ranges before RN receives the IRC frame.
-
-@interface NSObject (TPKRNChatSocket)
-- (void)tpk_rnChatWebSocket:(id)webSocket didReceiveMessage:(id)message;
-@end
-
-@implementation NSObject (TPKRNChatSocket)
-
-- (void)tpk_rnChatWebSocket:(id)webSocket didReceiveMessage:(id)message {
-    NSString *text = nil;
-    if ([message isKindOfClass:NSString.class]) {
-        text = message;
-    } else if ([message isKindOfClass:NSData.class]) {
-        text = [[NSString alloc] initWithData:message encoding:NSUTF8StringEncoding];
-    }
+- (void)tpk_rnChatWebSocket:(id)socket didReceiveMessage:(id)payload {
+    NSString *text = SocketText(payload);
     if (TPKShouldHideHypeTrainFrame(text)) {
-        NSString *keepalive = @"{\"type\":\"keepalive\"}";
-        id replacement = [message isKindOfClass:NSData.class] ? [keepalive dataUsingEncoding:NSUTF8StringEncoding] : keepalive;
-        [self tpk_rnChatWebSocket:webSocket didReceiveMessage:replacement];
+        id replacement = [payload isKindOfClass:NSData.class] ? [Keepalive dataUsingEncoding:NSUTF8StringEncoding] : Keepalive;
+        [self tpk_rnChatWebSocket:socket didReceiveMessage:replacement];
         return;
     }
-    [self tpk_rnChatWebSocket:webSocket didReceiveMessage:TPKChatEmotesReceive(webSocket, message)];
-    if (!text.length) return;
-    TPKAutoClaimObserveFrame(text);
+    [self tpk_rnChatWebSocket:socket didReceiveMessage:TPKChatEmotesReceive(socket, payload)];
+    if (text.length) TPKAutoClaimObserveFrame(text);
 }
 
 @end
 
-static void tpk_swizzle_rn_chat_socket(void) {
-    Class moduleClass = NSClassFromString(@"RCTWebSocketModule");
-    if (!moduleClass) return;
-    if (![moduleClass instancesRespondToSelector:@selector(webSocket:didReceiveMessage:)]) return;
-    tpk_swizzle(moduleClass, [NSObject class],
-                 @selector(webSocket:didReceiveMessage:),
-                 @selector(tpk_rnChatWebSocket:didReceiveMessage:));
+static void InstallChatSockets(void) {
+    Class webSocket = NSClassFromString(@"NSURLSessionWebSocketTask");
+    if (webSocket) {
+        NSURLSession *session = [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.ephemeralSessionConfiguration];
+        NSURLSessionWebSocketTask *probe = [session webSocketTaskWithURL:[NSURL URLWithString:@"wss://irc-ws.chat.twitch.tv/irc"]];
+        tpk_swizzle(object_getClass(probe), webSocket, @selector(receiveMessageWithCompletionHandler:),
+            @selector(tpk_receiveMessageWithCompletionHandler:));
+        [probe cancel];
+        [session finishTasksAndInvalidate];
+    }
+    Class rn = NSClassFromString(@"RCTWebSocketModule");
+    SEL receive = @selector(webSocket:didReceiveMessage:);
+    if ([rn instancesRespondToSelector:receive])
+        tpk_swizzle(rn, NSObject.class, receive, @selector(tpk_rnChatWebSocket:didReceiveMessage:));
 }
 
-// ────────────────────────────────────────────────────────────
-// MARK: - Contexte de chaîne partagé
-// ────────────────────────────────────────────────────────────
+#pragma mark - View lifecycle
 
-static void tpk_applyResolvedChannelContext(TPKChannelContext *context) {
-    static TPKChannelContext *boundContext;
-    if (context != TPKCurrentChannelContext() || context == boundContext) return;
-    boundContext = context;
+static BOOL IsReplayChat(UIView *view) {
+    if (![view isKindOfClass:UITableView.class]) return NO;
+    UIResponder *responder = view;
+    for (NSUInteger depth = 0; responder && depth < 16; ++depth, responder = responder.nextResponder) {
+        NSString *name = NSStringFromClass(responder.class);
+        if ([name isEqualToString:@"Twitch.ChatReplayTableViewController"] ||
+            [name isEqualToString:@"Twitch.ChatReplayViewController"] ||
+            [name isEqualToString:@"Twitch.ChatReplayListViewController"]) return YES;
+    }
+    return NO;
+}
 
-    TPKManager *manager = TPKManager.sharedManager;
+static void RouteViewLifecycle(UIView *view) {
+    tpk_trackPlayerHostViewLifecycle(view);
+    if (!view.window || !view.superview) return;
+
+    NSString *name = NSStringFromClass(view.class);
+    BOOL legacy = [name.lowercaseString hasSuffix:@"chattranscriptview"];
+    BOOL replay = IsReplayChat(view);
+    BOOL live = [name isEqualToString:@"RCTScrollViewComponentView"] &&
+        [view.accessibilityIdentifier isEqualToString:@"chat-message-list"];
+    if (!replay && !legacy && !live) return;
+    TPKChannelResolverNoteChatView(view, replay, legacy);
+    tpk_setPlayerReloadVODState(view, replay);
+}
+
+@implementation UIView (TPKRuntimeLifecycle)
+
+- (void)tpk_didMoveToWindow {
+    [self tpk_didMoveToWindow];
+    RouteViewLifecycle(self);
+}
+
+- (void)tpk_didMoveToSuperview {
+    [self tpk_didMoveToSuperview];
+    if (self.window) RouteViewLifecycle(self);
+}
+
+@end
+
+static void ApplyChannel(TPKChannelContext *context) {
+    static TPKChannelContext *lastContext;
+    if (context == lastContext || context != TPKCurrentChannelContext()) return;
+    lastContext = context;
     NSString *channelID = context.channelID ? [NSString stringWithFormat:@"%u", context.channelID] : nil;
-    manager.currentChannelTwitchID = channelID;
-    manager.currentChannelName = context.channelName;
-    if (channelID.length) [manager loadEmotesForChannelTwitchID:channelID];
+    if (channelID.length) [TPKEmoteCatalog.sharedCatalog loadChannelProvidersForTwitchID:channelID];
     else [TPKEmoteCatalog.sharedCatalog clearActiveChannelScope];
 }
 
-static void tpk_setupChannelResolverBindings(void) {
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
-        [center addObserverForName:TPKChannelResolverDidChangeNotification
-                            object:[TPKChannelResolver sharedResolver]
-                             queue:NSOperationQueue.mainQueue
-                        usingBlock:^(NSNotification *note) {
-            TPKChannelContext *context = note.userInfo[@"context"];
-            tpk_applyResolvedChannelContext(context);
+static void BindChannelResolver(void) {
+    [NSNotificationCenter.defaultCenter addObserverForName:TPKChannelResolverDidChangeNotification
+        object:TPKChannelResolver.sharedResolver queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            ApplyChannel(note.userInfo[@"context"]);
         }];
-        tpk_applyResolvedChannelContext(TPKCurrentChannelContext());
-    });
+    ApplyChannel(TPKCurrentChannelContext());
 }
 
-// ────────────────────────────────────────────────────────────
-// MARK: - Point d'entrée __attribute__((constructor))
-// ────────────────────────────────────────────────────────────
-
+#pragma mark - Startup
 
 __attribute__((constructor))
 static void TwitchTPKInit(void) {
-    tpk_setupChannelResolverBindings();
+    if (NSThread.isMainThread) BindChannelResolver();
+    else dispatch_async(dispatch_get_main_queue(), ^{ BindChannelResolver(); });
     TPKChannelResolverSetup();
-
-    // Gestes du lecteur.
     tpk_playerGesturesSetup();
-
-    // Doit être installé avant toute création de vue Twitch, notamment le
-    // premier écran et les en-têtes de catégories au lancement.
     TPKOLEDModeSetup();
-
     TPKChatRuntimeSetup();
     TPKEmoteImageTransportSetup();
-    TPKPickerSetup();
-
-    // Adblock TwitchAdBlock-derived : AVFoundation, contrôleurs pub Swift et
-    // hooks Twitch tardifs. Les interceptions NSURLSession/Apollo restent
-    // volontairement dans ce fichier afin de ne jamais les swizzler deux fois.
     TPKAdblockInstallRuntimeHooks();
     TPKChatHighlightsSetup();
-
-    // Verrou d'orientation (bouton ajouté à côté de Share)
     tpk_swizzle_orientation_lock();
-
-    // Tap logger (diagnostic) — swizzle inerte tant que le réglage est OFF.
     TPKTapLoggerSetup();
 
-    // Injection bouton dans ChatInputView
-    tpk_swizzle([UIView class],
-                 [UIView class],
-                 @selector(didMoveToWindow),
-                 @selector(tpk_didMoveToWindow));
-    // Re-parents même window (même routeur, détachements exclus).
-    tpk_swizzle([UIView class],
-                 [UIView class],
-                 @selector(didMoveToSuperview),
-                 @selector(tpk_didMoveToSuperview));
-
-    // Les hooks RN doivent hériter du routeur UIKit déjà installé.
+    tpk_swizzle(UIView.class, UIView.class, @selector(didMoveToWindow), @selector(tpk_didMoveToWindow));
+    tpk_swizzle(UIView.class, UIView.class, @selector(didMoveToSuperview), @selector(tpk_didMoveToSuperview));
     tpk_setupPlayerReloadRuntimeHooks();
     tpk_installHomeFeatureRuntimeHooks();
+    InstallNetworkHooks();
+    InstallChatSockets();
 
-    // Interception réponses GQL Twitch
-    tpk_swizzle_token_capture();
-    tpk_swizzle_session();
-    tpk_swizzle_apollo_gql();
-
-    // Compat UIKit : installation de la réception IRC native, à retirer après migration RN.
-    tpk_swizzle_websocket();
-
-    // Socket chat React Native (31.5) : observateur seul, inerte si absent.
-    tpk_swizzle_rn_chat_socket();
-
-    // Note historique : l'ancien pipeline de resize/ratio pour le rendu natif
-    // (NetworkImageRequester, attachmentBoundsForTextContainer:,
-    // setAttachmentSize:forGlyphRange:, displayLayer:, willDisplayCell BFS...)
-    // a été retiré — il est devenu inutile avec le passage à un rendu de chat
-    // maison qui connaît les dimensions dès la construction (voir plan.txt).
-    //
-    // Note historique 2 : l'interception NSURLProtocol des requêtes image
-    // Twitch (redirection CDN 7TV via faux ID "7tv_") a aussi été retirée.
-    // Elle ne se déclenchait que grâce au tag emotes= injecté dans les
-    // messages IRC — injection elle-même retirée. Le cache et le prefetch
-    // (TPKURLProtocol) restent actifs : ils sont alimentés directement
-    // par le join de channel, indépendamment du chat.
-
-    // Section 7TV dans les paramètres Twitch
     [TPKSettingsController installTwitchSettingsIntegration];
-
-    // Même registre de classes résolues que TwitchAdBlock : il rend visibles
-    // les cibles qui auraient été renommées par une version de Twitch.
     TPKHookDiagnosticsRegisterKnownTargets();
-
-    // Setup sur le main thread
     dispatch_async(dispatch_get_main_queue(), ^{
-        [[TPKManager sharedManager] setup];
+        [TPKManager.sharedManager setup];
         TPKChatHighlightsSetup();
         TPKUpdateCheckerSetup();
-        // Catalogue global.
-
-        dispatch_after(
-            dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
-            dispatch_get_main_queue(), ^{
-                [[TPKManager sharedManager] addSettingsButton];
-            }
-        );
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            [TPKManager.sharedManager addSettingsButton];
+        });
     });
 }

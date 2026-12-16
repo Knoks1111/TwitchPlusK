@@ -1,6 +1,9 @@
 #import "System/tpK-system-chat-highlights.h"
+#import "Chat/Emote/tpK-chat-emotes.h"
 #import "System/tpK-system-autoclaim.h"
 #import "Core/tpK-core-manager.h"
+#import "Core/tpK-channel-resolver.h"
+#import "Picker/tpK-native-emote-picker.h"
 #import <objc/runtime.h>
 
 static NSString *const kHighlightKeys[] = {
@@ -62,13 +65,18 @@ BOOL TPKShouldHideHypeTrainFrame(NSString *frame) {
          [payload containsString:@"\"hype_train_"]);
 }
 
-static NSArray *TPKHighlightOperations(NSURLRequest *request) {
+static NSArray *TPKHighlightOperations(NSURLRequest *request, BOOL picker) {
     if (![request.URL.host.lowercaseString isEqualToString:@"gql.twitch.tv"] ||
         ![request.URL.path isEqualToString:@"/gql"] || !request.HTTPBody.length) return nil;
     NSUInteger enabled = 0;
     for (TPKChatHighlight option = 0; option < TPKChatHighlightCount; option++)
         if (TPKChatHighlightSetting(option)) enabled |= 1u << option;
-    if (!enabled) return nil;
+    NSData *body = request.HTTPBody;
+    static NSData *cardName;
+    static dispatch_once_t cardOnce;
+    dispatch_once(&cardOnce, ^{ cardName = [@"\"EmoteCard\"" dataUsingEncoding:NSUTF8StringEncoding]; });
+    BOOL matches = picker || [body rangeOfData:cardName options:0 range:NSMakeRange(0, body.length)].location != NSNotFound;
+    if (!enabled && !matches) return nil;
     static NSArray<NSData *> *operationNames;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -79,9 +87,7 @@ static NSArray *TPKHighlightOperations(NSURLRequest *request) {
         }
         operationNames = needles.copy;
     });
-    NSData *body = request.HTTPBody;
-    BOOL matches = NO;
-    for (NSUInteger index = 0; index < kHighlightOperationCount; index++) {
+    for (NSUInteger index = 0; !matches && index < kHighlightOperationCount; index++) {
         if (!(enabled & (1u << kHighlightOperations[index].option))) continue;
         NSData *name = operationNames[index];
         if ([body rangeOfData:name options:0 range:NSMakeRange(0, body.length)].location == NSNotFound) continue;
@@ -184,7 +190,8 @@ static BOOL TPKDismissDropsBanners(NSMutableDictionary *data, NSString *operatio
     return changed;
 }
 
-static NSData *TPKFilterHighlights(NSData *bytes, NSArray *operations) {
+static NSData *TPKFilterHighlights(NSData *bytes, NSArray *operations, TPKChannelContext *context,
+                                  BOOL picker, BOOL pickerOnly) {
     id json = [NSJSONSerialization JSONObjectWithData:bytes options:NSJSONReadingMutableContainers error:nil];
     NSArray *results = [json isKindOfClass:NSArray.class] ? json : (json ? @[json] : @[]);
     BOOL changed = NO;
@@ -192,6 +199,17 @@ static NSData *TPKFilterHighlights(NSData *bytes, NSArray *operations) {
         id result = results[index];
         if (![result isKindOfClass:NSDictionary.class]) continue;
         NSString *operation = TPKHighlightOperationName(result[@"extensions"], @"operationName");
+        if (picker && results.count == operations.count && (!operation.length || [operation isEqualToString:@"ChatEmoteSets"]) &&
+            [result isKindOfClass:NSMutableDictionary.class] && TPKNativePickerFill(result, operations[index], context)) {
+            changed = YES;
+            continue;
+        }
+        if (pickerOnly) continue;
+        if (results.count == operations.count && (!operation.length || [operation isEqualToString:@"EmoteCard"]) &&
+            [result isKindOfClass:NSMutableDictionary.class] && TPKChatEmoteCardFill(result, operations[index])) {
+            changed = YES;
+            continue;
+        }
         if (!operation.length && results.count == operations.count)
             operation = TPKHighlightOperationName(operations[index], @"operationName");
         TPKChatHighlight option = TPKHighlightForOperation(operation);
@@ -207,56 +225,95 @@ static NSData *TPKFilterHighlights(NSData *bytes, NSArray *operations) {
 @interface TPKHighlightResponse : NSObject
 @property(nonatomic, strong) NSArray *operations;
 @property(nonatomic, strong) NSMutableData *bytes;
+@property(nonatomic, strong) TPKChannelContext *pickerContext;
+@property(nonatomic) BOOL picker;
 @end
 @implementation TPKHighlightResponse
 @end
 
 static char kHighlightResponseKey;
+static char kPickerResponseKey;
+static char kPickerHandledKey;
 static char kHighlightGoalHiddenKey;
 static const NSUInteger kHighlightResponseLimit = 2 * 1024 * 1024;
 
-@implementation NSObject (TPKChatHighlightHooks)
-- (void)tpk_highlightSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
-    if (![self isKindOfClass:NSClassFromString(@"Apollo.URLSessionClient")]) TPKAutoClaimReceiveData(task, data);
-    id state = objc_getAssociatedObject(task, &kHighlightResponseKey);
+BOOL TPKChatResponseReceive(NSURLSessionDataTask *task, NSData *data, BOOL pickerOnly, void (^flush)(NSData *)) {
+    const void *key = pickerOnly ? &kPickerResponseKey : &kHighlightResponseKey;
+    id state = objc_getAssociatedObject(task, key);
     if (!state) {
+        BOOL picker = !objc_getAssociatedObject(task, &kPickerHandledKey) &&
+            TPKNativePickerRequestMatches(task.originalRequest);
+        if (pickerOnly && !picker) return NO;
         state = NSNull.null;
-        NSArray *operations = TPKHighlightOperations(task.originalRequest);
+        NSArray *operations = TPKHighlightOperations(task.originalRequest, picker);
         for (id operation in operations) {
-            if (!TPKHighlightOperationHidden(TPKHighlightOperationName(operation, @"operationName"))) continue;
+            BOOL pickerOperation = picker && TPKNativePickerOperationMatches(operation);
+            if (!pickerOperation && (pickerOnly || (!TPKChatEmoteCardMatches(operation) &&
+                !TPKHighlightOperationHidden(TPKHighlightOperationName(operation, @"operationName"))))) continue;
             TPKHighlightResponse *response = [TPKHighlightResponse new];
             response.operations = operations;
             response.bytes = [NSMutableData data];
+            response.picker = picker;
+            response.pickerContext = picker ? TPKCurrentChannelContext() : nil;
+            if (picker) objc_setAssociatedObject(task, &kPickerHandledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             state = response;
             break;
         }
-        objc_setAssociatedObject(task, &kHighlightResponseKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(task, key, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (state != NSNull.null) {
         TPKHighlightResponse *response = state;
         if (data.length <= kHighlightResponseLimit - response.bytes.length) {
             [response.bytes appendData:data];
-            return;
+            return YES;
         }
-        objc_setAssociatedObject(task, &kHighlightResponseKey, NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [self tpk_highlightSession:session dataTask:task didReceiveData:response.bytes];
+        objc_setAssociatedObject(task, key, NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        flush(response.bytes);
     }
-    [self tpk_highlightSession:session dataTask:task didReceiveData:data];
+    return NO;
+}
+
+BOOL TPKChatResponseComplete(NSURLSession *session, NSURLSessionTask *task, NSError *error, BOOL pickerOnly,
+                             void (^deliver)(NSData *), dispatch_block_t completion) {
+    const void *key = pickerOnly ? &kPickerResponseKey : &kHighlightResponseKey;
+    TPKHighlightResponse *response = objc_getAssociatedObject(task, key);
+    if (!response) return NO;
+    objc_setAssociatedObject(task, key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (![response isKindOfClass:TPKHighlightResponse.class]) return NO;
+    NSInteger status = [task.response isKindOfClass:NSHTTPURLResponse.class] ?
+        ((NSHTTPURLResponse *)task.response).statusCode : 0;
+    BOOL valid = response.bytes.length && !error && status >= 200 && status < 300;
+    dispatch_block_t finish = ^{
+        NSData *data = response.bytes;
+        if (valid) data = TPKFilterHighlights(data, response.operations, response.pickerContext, response.picker, pickerOnly);
+        if (data.length) deliver(data);
+        completion();
+    };
+    if (valid && response.picker && TPKNativePickerWaitsForCatalog(response.operations, response.pickerContext)) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 550 * NSEC_PER_MSEC), dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+            [session.delegateQueue addOperationWithBlock:finish];
+        });
+    } else finish();
+    return YES;
+}
+
+@implementation NSObject (TPKChatHighlightHooks)
+- (void)tpk_highlightSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
+    if (![self isKindOfClass:NSClassFromString(@"Apollo.URLSessionClient")]) TPKAutoClaimReceiveData(task, data);
+    BOOL buffered = TPKChatResponseReceive(task, data, NO, ^(NSData *prefix) {
+        [self tpk_highlightSession:session dataTask:task didReceiveData:prefix];
+    });
+    if (!buffered) [self tpk_highlightSession:session dataTask:task didReceiveData:data];
 }
 
 - (void)tpk_highlightSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
     if (![self isKindOfClass:NSClassFromString(@"Apollo.URLSessionClient")]) TPKAutoClaimCompleteTask(task, error);
-    id state = objc_getAssociatedObject(task, &kHighlightResponseKey);
-    objc_setAssociatedObject(task, &kHighlightResponseKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if ([state isKindOfClass:TPKHighlightResponse.class]) {
-        TPKHighlightResponse *response = state;
-        NSData *data = response.bytes;
-        NSInteger status = [task.response isKindOfClass:NSHTTPURLResponse.class] ?
-            ((NSHTTPURLResponse *)task.response).statusCode : 0;
-        if (data.length && !error && status >= 200 && status < 300)
-            data = TPKFilterHighlights(data, response.operations);
-        if (data.length)
-            [self tpk_highlightSession:session dataTask:(NSURLSessionDataTask *)task didReceiveData:data];
+    if (TPKChatResponseComplete(session, task, error, NO, ^(NSData *data) {
+        [self tpk_highlightSession:session dataTask:(NSURLSessionDataTask *)task didReceiveData:data];
+    }, ^{
+        [self tpk_highlightSession:session task:task didCompleteWithError:error];
+    })) {
+        return;
     }
     [self tpk_highlightSession:session task:task didCompleteWithError:error];
 }
@@ -295,8 +352,7 @@ static BOOL TPKInstallHighlightHook(Class cls, SEL original, SEL replacement) {
     Method method = class_getInstanceMethod(cls, original);
     if (!method) return NO;
     class_addMethod(cls, original, method_getImplementation(method), method_getTypeEncoding(method));
-    tpk_swizzle(cls, NSObject.class, original, replacement);
-    return YES;
+    return tpk_swizzle(cls, NSObject.class, original, replacement);
 }
 
 void TPKChatHighlightsInstallApollo(Class transport) {
@@ -304,11 +360,12 @@ void TPKChatHighlightsInstallApollo(Class transport) {
     SEL receive = @selector(URLSession:dataTask:didReceiveData:);
     SEL complete = @selector(URLSession:task:didCompleteWithError:);
     if (installed || !class_getInstanceMethod(transport, receive) || !class_getInstanceMethod(transport, complete)) return;
-    TPKInstallHighlightHook(transport, receive, @selector(tpk_highlightSession:dataTask:didReceiveData:));
-    installed = TPKInstallHighlightHook(transport, complete, @selector(tpk_highlightSession:task:didCompleteWithError:));
+    installed = TPKInstallHighlightHook(transport, receive, @selector(tpk_highlightSession:dataTask:didReceiveData:)) &&
+        TPKInstallHighlightHook(transport, complete, @selector(tpk_highlightSession:task:didCompleteWithError:));
 }
 
 void TPKChatHighlightsSetup(void) {
+    TPKChatEmoteCardSetup();
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     NSString *legacyKey = @"tpk_hide_chat_highlights";
     if ([defaults objectForKey:legacyKey]) {

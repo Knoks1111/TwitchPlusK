@@ -42,6 +42,7 @@ static const NSInteger kAutoScrollThreshold = 20;
 
     self.title = L(@"title_logs_7tv");
     self.view.backgroundColor = [UIColor systemBackgroundColor];
+    if (self.actionTintColor) self.view.tintColor = self.actionTintColor;
     self.currentText = [NSMutableString string];
     self.displayedLineCount = 0;
 
@@ -82,6 +83,7 @@ static const NSInteger kAutoScrollThreshold = 20;
         initWithBarButtonSystemItem:UIBarButtonSystemItemClose
                              target:self
                              action:@selector(closeTapped)];
+    closeBtn.tintColor = self.actionTintColor;
     self.navigationItem.rightBarButtonItem = closeBtn;
 
     // Label compteur de lignes (dans le titre de nav)
@@ -296,7 +298,7 @@ static const NSInteger kAutoScrollThreshold = 20;
         alertControllerWithTitle:L(@"alert_clear_logs_confirm_title")
                          message:L(@"alert_clear_logs_confirm_message")
                   preferredStyle:UIAlertControllerStyleAlert];
-    alert.view.tintColor = TPKAccent();
+    alert.view.tintColor = self.actionTintColor ?: TPKAccent();
 
     [alert addAction:[UIAlertAction actionWithTitle:L(@"common_cancel")
                                              style:UIAlertActionStyleCancel

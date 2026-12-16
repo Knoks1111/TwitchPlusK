@@ -33,9 +33,7 @@ void tas_diag_log_url(const char *event, const char *url, const char *detail);
 
 bool tas_diagnostics_logging_enabled(void);
 void tas_diagnostics_set_logging_enabled(bool enabled);
-id tas_create_diagnostic_log_viewer(void);
-void tas_copy_diagnostic_report_to_clipboard(void);
-void tas_perform_clear_diagnostic_log(void);
+id tas_create_diagnostic_log_viewer_with_tint(id tint);
 
 typedef struct {
     uint64_t media_sequence;

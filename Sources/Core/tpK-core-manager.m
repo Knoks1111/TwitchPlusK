@@ -1,932 +1,646 @@
 /*
- * tpK-core-manager.m
- * Implémentation du gestionnaire 7TV.
+ * TwitchPlusK core coordinator.
  *
- * CORRECTIFS v1.8 — Keyboard-replacement mode:
- *   Fix M — inputView = picker : le picker remplace le clavier (s'affiche en dessous).
- *   Fix N — _hideEmotePicker : inputView=nil restaure le clavier natif.
- *
- * CORRECTIFS v1.4:
- *   Fix C — Injection IRC multi-lignes.
- *
- * Depuis la migration multi-provider, le catalogue commun possède seul les
- * caches et les requêtes d'emotes. Le manager ne garde qu'une façade de
- * compatibilité pour les anciens appelants.
- *
- * CORRECTIFS v1.6 — Format IRC + Positions:
- *   Fix H — Trimming messageText (\r\n only).
- *   Fix I — Format tag emotes= conforme Twitch IRC.
- *   Fix J — Séparateur "/" entre IDs différents.
- *   Fix K — Écriture cache: retry si dossier purgé par iOS.
- *
+ * The manager intentionally has a narrow scope.  Provider parsing, emote
+ * identity, image transport and catalogue persistence live in Emote/.  This
+ * file only owns process-wide preferences, diagnostics, Twitch credentials,
+ * the settings affordance and coordination of cache invalidation.
  */
 
 #import "Core/tpK-core-manager.h"
 #import "Core/tpK-channel-resolver.h"
-#import "Settings/tpK-settings-controller.h"
-#import "Emote/tpK-emote-image-transport.h"
-#import "UI/7tv-ui-logo.h"
-#import "UI/tpK-ui-logo.h"
-#import "Localization/tpK-localization-manager.h"
-#import "Settings/tpK-chat-appearance-config.h"
-#import "Emote/tpK-emote-image-cache.h"
-#import "Emote/tpK-emote-animation-engine.h"
-#import "Picker/tpK-picker-controller.h"
 #import "Emote/tpK-emote-catalog.h"
-#import <objc/runtime.h>
+#import "Emote/tpK-emote-image-transport.h"
+#import "Settings/tpK-chat-appearance-config.h"
+#import "Settings/tpK-settings-controller.h"
+#import "UI/tpK-ui-logo.h"
 
-// ============================================================
-// Constante de notification
-// ============================================================
-NSString *const TPKLogsDidUpdateNotification = @"TPKLogsDidUpdateNotification";
-NSString *const TPKFavoritesDidChangeNotification = @"TPKFavoritesDidChangeNotification";
-NSString *const TPKTwitchCredentialsDidUpdateNotification = @"TPKTwitchCredentialsDidUpdateNotification";
+#import <objc/message.h>
+#import <QuartzCore/QuartzCore.h>
 
-// ============================================================
-// Implémentation de TPKEmote
-// ============================================================
-@implementation TPKEmote
+NSString *const TPKLogsDidUpdateNotification =
+    @"TPKLogsDidUpdateNotification";
+NSString *const TPKTwitchCredentialsDidUpdateNotification =
+    @"TPKTwitchCredentialsDidUpdateNotification";
+
+static NSString *const TPKMenuDidDismissNotification = @"TPKMenuDidDismiss";
+
+#define TPK_DEBUG 0
+static const NSUInteger TPKLogBufferMax = 5000;
+
+typedef NS_ENUM(NSInteger, TPKLogCategory) {
+    TPKLogCategoryError = 0,
+    TPKLogCategoryChat,
+    TPKLogCategoryChannelPoints,
+    TPKLogCategoryTap,
+    TPKLogCategoryChannelResolver,
+    TPKLogCategoryEmoteProxy,
+};
+
+static NSString *const TPKPreferenceDebug = @"tpk_debug";
+static NSString *const TPKPreferenceFloatingButton = @"tpk_floating_btn";
+static NSString *const TPKPreferenceLogsEnabled = @"tpk_logs_enabled";
+static NSString *const TPKPreferenceLogErrors = @"tpk_log_errors";
+static NSString *const TPKPreferenceLogChat = @"tpk_log_chat_custom";
+static NSString *const TPKPreferenceLogChannelPoints = @"tpk_log_channel_points";
+static NSString *const TPKPreferenceLogTap = @"tpk_log_tap";
+static NSString *const TPKPreferenceLogResolver = @"tpk_log_channel_resolver";
+static NSString *const TPKPreferenceLogProxy = @"tpk_log_emote_proxy";
+
+static NSString *TPKTrimmedString(NSString *value) {
+    if (![value isKindOfClass:NSString.class]) return nil;
+    NSString *trimmed = [value stringByTrimmingCharactersInSet:
+        NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return trimmed.length ? trimmed : nil;
+}
+
+static NSString *TPKNormalizedAuthorization(NSString *value) {
+    NSString *trimmed = TPKTrimmedString(value);
+    if (!trimmed.length) return nil;
+
+    NSRange separator = [trimmed rangeOfCharacterFromSet:
+        NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (separator.location == NSNotFound) {
+        // Twitch occasionally supplies a bare OAuth value to a mutable request.
+        return [@"Bearer " stringByAppendingString:trimmed];
+    }
+
+    NSString *scheme = [trimmed substringToIndex:separator.location];
+    if ([scheme caseInsensitiveCompare:@"OAuth"] != NSOrderedSame &&
+        [scheme caseInsensitiveCompare:@"Bearer"] != NSOrderedSame) return nil;
+
+    NSString *credential = TPKTrimmedString(
+        [trimmed substringFromIndex:separator.location + 1]);
+    if (!credential.length || [credential rangeOfCharacterFromSet:
+        NSCharacterSet.whitespaceAndNewlineCharacterSet].location != NSNotFound) return nil;
+    return [@"Bearer " stringByAppendingString:credential];
+}
+
+static NSString *TPKNormalizedClientID(NSString *value) {
+    NSString *trimmed = TPKTrimmedString(value);
+    if (!trimmed.length || [trimmed rangeOfCharacterFromSet:
+        NSCharacterSet.whitespaceAndNewlineCharacterSet].location != NSNotFound) return nil;
+    return trimmed;
+}
+
+static void TPKSetBoolPreference(BOOL value, NSString *key) {
+    // NSUserDefaults persists asynchronously; a switch tap must not force a
+    // synchronous disk write.
+    [NSUserDefaults.standardUserDefaults setBool:value forKey:key];
+}
+
+static UIWindowScene *TPKCurrentWindowScene(void) {
+    UIApplication *application = UIApplication.sharedApplication;
+    UIWindowScene *fallback = nil;
+    for (UIScene *scene in application.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        UIWindowScene *windowScene = (UIWindowScene *)scene;
+        if (!fallback) fallback = windowScene;
+        if (windowScene.activationState == UISceneActivationStateForegroundActive)
+            return windowScene;
+    }
+    return fallback;
+}
+
+#pragma mark - Small UI helpers
+
+@interface TPKManagerRootViewController : UIViewController
 @end
 
-// ============================================================
-// TPKManager (privé)
-// ============================================================
-@interface TPKManager ()
+@implementation TPKManagerRootViewController
 
-// Bouton flottant des paramètres
-@property (nonatomic, weak)   UIButton *settingsButton;
-// Fenêtre dédiée au bouton flottant (strong = reste en vie toute la session)
-@property (nonatomic, strong) UIWindow *floatingWindow;
-// Fenêtre dédiée au menu settings (créée au tap, détruite à la fermeture)
-@property (nonatomic, strong) UIWindow *menuWindow;
-
-// Picker créé à la demande.
-@property (nonatomic, strong) TPKEmotePickerController *pickerController;
-
-// Favoris : IDs 7TV des emotes mise en favoris (persisté dans NSUserDefaults)
-@property (nonatomic, strong) NSMutableSet<NSString *> *favoriteEmoteIDs;
-
-// Buffer de logs in-app
-@property (nonatomic, strong) NSMutableArray<NSString *> *logBuffer;
-@property (nonatomic, strong) NSLock *logLock;
-
-// Token OAuth Twitch + Client-ID — interceptés depuis les requêtes GQL
-// (voir tpK-core-runtime-hooks.m tpk_dataTaskWithRequest:) pour pouvoir appeler
-// l'API Helix (badges, etc.) sans enregistrer une app développeur.
-@property (nonatomic, copy) NSString *twitchToken;
-@property (nonatomic, copy) NSString *twitchClientID;
-// Valeurs partielles en attendant d'avoir les deux (voir capture méthodes ci-dessous)
-@property (nonatomic, copy) NSString *pendingAuthHeader;
-@property (nonatomic, copy) NSString *pendingClientIDHeader;
-@property (nonatomic, weak) id pendingAuthContext;
-@property (nonatomic, weak) id pendingClientIDContext;
-
-
-- (void)tpk_notifyFavoritesChanged;
+- (BOOL)shouldAutorotate { return YES; }
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    return UIInterfaceOrientationMaskAll;
+}
 
 @end
 
+@interface TPKFloatingWindow : UIWindow
+@end
 
-// ============================================================
-// MARK: - TPKPresentationController
-//
-// UIPresentationController custom : positionne le menu 7TV dans
-// le coin inférieur droit, taille fixe 360×520pt.
-// Fonctionne en portrait ET paysage, sur iOS 13+, dans n'importe
-// quelle app hôte — indépendant du rootViewController de Twitch.
-//
-// Pourquoi pas UISheetPresentationController / FormSheet :
-//   - Sur iPhone, iOS ignore preferredContentSize pour FormSheet.
-//   - sheetPresentationController.detents custom (iOS 16+) donne
-//     50% en paysage sur certains appareils car la hauteur de
-//     résolution est celle de l'écran physique, pas du contenu.
-//   - UIPresentationController est la seule API qui donne un
-//     contrôle total sur la frame finale du modal.
-// ============================================================
+@implementation TPKFloatingWindow
 
-static const CGFloat kTPKMenuWidth  = 360.0;
-static const CGFloat kTPKMenuHeight = 520.0;
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    if (hit == nil || hit == self || hit == self.rootViewController.view) return nil;
+    return hit;
+}
 
-@interface TPKPresentationController : UIPresentationController
+@end
+
+@interface TPKManagerPresentationController : UIPresentationController
 @property (nonatomic, strong) UIView *dimmingView;
 @end
 
-@implementation TPKPresentationController
+@implementation TPKManagerPresentationController
 
 - (void)presentationTransitionWillBegin {
-    // Fond semi-transparent derrière le menu
-    UIView *dim = [[UIView alloc] initWithFrame:self.containerView.bounds];
-    dim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.5];
-    dim.alpha = 0;
-    dim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [self.containerView insertSubview:dim atIndex:0];
-    self.dimmingView = dim;
+    UIView *dimming = [[UIView alloc] initWithFrame:self.containerView.bounds];
+    dimming.backgroundColor = [UIColor colorWithWhite:0 alpha:0.52];
+    dimming.autoresizingMask = UIViewAutoresizingFlexibleWidth |
+        UIViewAutoresizingFlexibleHeight;
+    dimming.alpha = 0;
+    [self.containerView insertSubview:dimming atIndex:0];
+    self.dimmingView = dimming;
+    [dimming addGestureRecognizer:[[UITapGestureRecognizer alloc]
+        initWithTarget:self action:@selector(tpk_dimmingTapped:)]];
 
-    // Tap sur le fond → dismiss
-    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc]
-        initWithTarget:self action:@selector(dimmingTapped)];
-    [dim addGestureRecognizer:tap];
-
-    id<UIViewControllerTransitionCoordinator> coord = self.presentingViewController.transitionCoordinator;
-    if (coord) {
-        [coord animateAlongsideTransition:^(id ctx) { dim.alpha = 1; } completion:nil];
+    id<UIViewControllerTransitionCoordinator> coordinator =
+        self.presentingViewController.transitionCoordinator;
+    if (coordinator) {
+        [coordinator animateAlongsideTransition:^(__unused id context) {
+            dimming.alpha = 1;
+        } completion:nil];
     } else {
-        dim.alpha = 1;
+        dimming.alpha = 1;
     }
 }
 
 - (void)dismissalTransitionWillBegin {
-    id<UIViewControllerTransitionCoordinator> coord = self.presentingViewController.transitionCoordinator;
-    if (coord) {
-        [coord animateAlongsideTransition:^(id ctx) { self.dimmingView.alpha = 0; } completion:nil];
+    id<UIViewControllerTransitionCoordinator> coordinator =
+        self.presentingViewController.transitionCoordinator;
+    if (coordinator) {
+        [coordinator animateAlongsideTransition:^(__unused id context) {
+            self.dimmingView.alpha = 0;
+        } completion:nil];
     } else {
         self.dimmingView.alpha = 0;
     }
 }
 
-- (void)dimmingTapped {
-    [self.presentingViewController dismissViewControllerAnimated:YES completion:^{
-        [[NSNotificationCenter defaultCenter]
-            postNotificationName:@"TPKMenuDidDismiss" object:nil];
-    }];
-}
-
-// Frame du menu : plein écran avec marges de sécurité (safe area).
 - (CGRect)frameOfPresentedViewInContainerView {
     CGRect container = self.containerView.bounds;
-    // Inset de 16pt de chaque côté pour un aspect "carte" sur iPad,
-    // et plein écran sur iPhone (containerView = plein écran de menuWindow).
-    CGFloat hInset = (container.size.width > 500) ? 16.0 : 0.0;
-    CGFloat vInset = (container.size.height > 700) ? 16.0 : 0.0;
+    // Preserve the validated presentation: full screen on iPhone, with a
+    // 16-point card inset on the larger iPad dimensions.
+    CGFloat hInset = (container.size.width > 500.0) ? 16.0 : 0.0;
+    CGFloat vInset = (container.size.height > 700.0) ? 16.0 : 0.0;
     return CGRectInset(container, hInset, vInset);
 }
 
 - (void)containerViewWillLayoutSubviews {
     [super containerViewWillLayoutSubviews];
-    self.dimmingView.frame     = self.containerView.bounds;
-    self.presentedView.frame   = [self frameOfPresentedViewInContainerView];
-    // Coins arrondis sur le menu
-    self.presentedView.layer.cornerRadius  = 16;
+    self.dimmingView.frame = self.containerView.bounds;
+    self.presentedView.frame = [self frameOfPresentedViewInContainerView];
+    self.presentedView.layer.cornerRadius = 16.0;
     self.presentedView.layer.masksToBounds = YES;
+}
+
+- (void)tpk_dimmingTapped:(UITapGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateEnded) return;
+    [self.presentingViewController dismissViewControllerAnimated:YES completion:^{
+        [NSNotificationCenter.defaultCenter
+            postNotificationName:TPKMenuDidDismissNotification object:nil];
+    }];
 }
 
 @end
 
-
-// ============================================================
-// MARK: - TPKSettingsNavController
-//
-// UINavigationController qui fournit son propre transitioningDelegate
-// → utilise TPKPresentationController pour un placement et une
-//   taille totalement contrôlés (360×520pt, centré).
-// ============================================================
-@interface TPKSettingsNavController : UINavigationController <UIViewControllerTransitioningDelegate>
+@interface TPKManagerNavigationController : UINavigationController
+    <UIViewControllerTransitioningDelegate>
 @end
 
-@implementation TPKSettingsNavController
+@implementation TPKManagerNavigationController
+
+- (instancetype)initWithRootViewController:(UIViewController *)root {
+    self = [super initWithRootViewController:root];
+    if (!self) return nil;
+    self.modalPresentationStyle = UIModalPresentationCustom;
+    self.transitioningDelegate = self;
+    self.navigationBar.tintColor = TPKAccent();
+    return self;
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.tintColor = TPKAccent();
 }
 
-- (instancetype)initWithRootViewController:(UIViewController *)root {
-    self = [super initWithRootViewController:root];
-    if (self) {
-        self.modalPresentationStyle = UIModalPresentationCustom;
-        self.transitioningDelegate  = self;
-        // Flèche et libellé « Retour » à la couleur du tweak sur tous les écrans.
-        self.navigationBar.tintColor = TPKAccent();
-    }
-    return self;
-}
-
-- (UIPresentationController *)presentationControllerForPresentedViewController:(UIViewController *)presented
-                                                      presentingViewController:(UIViewController *)presenting
-                                                          sourceViewController:(UIViewController *)source {
-    return [[TPKPresentationController alloc]
+- (UIPresentationController *)presentationControllerForPresentedViewController:
+        (UIViewController *)presented
+        presentingViewController:(UIViewController *)presenting
+        sourceViewController:(UIViewController *)source {
+    return [[TPKManagerPresentationController alloc]
         initWithPresentedViewController:presented presentingViewController:presenting];
 }
 
 @end
 
+#pragma mark - Manager
 
-// ============================================================
-// MARK: - TPKFloatingWindow
-//
-// UIWindow dont le hitTest ne capte les touches QUE si une
-// vraie sous-vue (le bouton 7TV) est touchée.
-// Si le fond transparent est touché → retourne nil → iOS
-// transmet le touch à la fenêtre Twitch en dessous.
-// ============================================================
-@interface TPKFloatingWindow : UIWindow
+@interface TPKManager ()
+@property (nonatomic, strong) TPKFloatingWindow *floatingWindow;
+@property (nonatomic, weak) UIButton *settingsButton;
+@property (nonatomic, strong) UIWindow *menuWindow;
+@property (nonatomic, strong) id menuDismissObserver;
+
+@property (nonatomic, strong) NSMutableArray<NSString *> *logBuffer;
+@property (nonatomic, strong) NSLock *logLock;
+@property (nonatomic, strong) NSDateFormatter *logFormatter;
+@property (nonatomic, assign) BOOL logNotificationScheduled;
+
+@property (nonatomic, copy, readwrite) NSString *twitchToken;
+@property (nonatomic, copy, readwrite) NSString *twitchClientID;
+@property (nonatomic, assign) BOOL didSetup;
 @end
 
-@implementation TPKFloatingWindow
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    UIView *hit = [super hitTest:point withEvent:event];
-    // On ne capture la touche QUE si elle tombe sur le bouton ou l'un
-    // de ses sous-vues (label, etc.). Le fond transparent (self) et
-    // la rootVC.view passent toujours à Twitch → nil = ignore.
-    if (hit == nil || hit == self || hit == self.rootViewController.view) {
-        return nil;
-    }
-    return hit;
-}
-@end
-
-
-
-// ============================================================
 @implementation TPKManager
 
-// ============================================================
-// MARK: - Singleton
-// ============================================================
+@dynamic currentChannelName, currentChannelTwitchID;
 
 + (instancetype)sharedManager {
-    static TPKManager *instance = nil;
+    static TPKManager *manager;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        instance = [[TPKManager alloc] init];
+        manager = [self new];
     });
-    return instance;
+    return manager;
 }
 
 - (instancetype)init {
     self = [super init];
-    if (self) {
-        _showPickerAnimations  = YES;  // Activé par défaut
-        _showPickerAnimationsFavoritesOnly = NO;
-        _debugLogging          = (TPK_DEBUG == 1);
+    if (!self) return nil;
 
-        // Valeurs par défaut des logs.
-        _logsEnabled       = YES;
-        _logErrors         = YES;   // Erreurs/Avertissements visibles par défaut
-        _logChat     = NO;    // Désactivé par défaut
-        _logChannelPoints  = NO;    // OFF par défaut
-        _logTap            = NO;    // OFF par défaut (verbeux)
-        _logChannelResolver = NO;
-
-        _logBuffer = [NSMutableArray arrayWithCapacity:256];
-        _logLock   = [[NSLock alloc] init];
-
-        _favoriteEmoteIDs        = [NSMutableSet set];
-        // Les ivars d'état du picker (onglets, sous-choix, arrays filtrées...)
-        // sont initialisées dans TPKEmotePickerController, créé
-        // paresseusement — voir -pickerController.
-
-        [self loadPreferences];
-    }
+    _logBuffer = [NSMutableArray arrayWithCapacity:256];
+    _logLock = [NSLock new];
+    _logFormatter = [NSDateFormatter new];
+    _logFormatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    _logFormatter.dateFormat = @"HH:mm:ss.SSS";
+    [self loadPreferences];
     return self;
 }
 
-
-// ============================================================
-// MARK: - Initialisation
-// ============================================================
-
-- (void)setup {
-    [[TPKEmoteCatalog sharedCatalog] loadGlobalProviders];
-}
-
-// ============================================================
-// MARK: - Préférences utilisateur (NSUserDefaults — petit, OK ici)
-// ============================================================
+#pragma mark Preferences
 
 - (void)loadPreferences {
-    NSUserDefaults *prefs = [NSUserDefaults standardUserDefaults];
-    if ([prefs objectForKey:@"tpk_picker_anim"]       != nil) _showPickerAnimations  = [prefs boolForKey:@"tpk_picker_anim"];
-    if ([prefs objectForKey:@"tpk_picker_anim_favs"]  != nil) _showPickerAnimationsFavoritesOnly = [prefs boolForKey:@"tpk_picker_anim_favs"];
-    if ([prefs objectForKey:@"tpk_debug"]             != nil) _debugLogging          = [prefs boolForKey:@"tpk_debug"];
-    if ([prefs objectForKey:@"tpk_floating_btn"]      != nil) _showFloatingButton     = [prefs boolForKey:@"tpk_floating_btn"];
-    else _showFloatingButton = NO; // désactivé par défaut
-
-    // --- Logs : interrupteur global + catégories ---
-    if ([prefs objectForKey:@"tpk_logs_enabled"]      != nil) _logsEnabled           = [prefs boolForKey:@"tpk_logs_enabled"];
-    if ([prefs objectForKey:@"tpk_log_errors"]        != nil) _logErrors             = [prefs boolForKey:@"tpk_log_errors"];
-    if ([prefs objectForKey:@"tpk_log_chat_custom"]   != nil) _logChat         = [prefs boolForKey:@"tpk_log_chat_custom"];
-    if ([prefs objectForKey:@"tpk_log_channel_points"] != nil) _logChannelPoints     = [prefs boolForKey:@"tpk_log_channel_points"];
-    if ([prefs objectForKey:@"tpk_log_tap"]           != nil) _logTap               = [prefs boolForKey:@"tpk_log_tap"];
-    if ([prefs objectForKey:@"tpk_log_channel_resolver"] != nil) _logChannelResolver = [prefs boolForKey:@"tpk_log_channel_resolver"];
-    _logEmoteProxy = [prefs boolForKey:@"tpk_log_emote_proxy"];
-
-    // Supprimer les anciennes préférences de logs.
-    for (NSString *key in @[
-        @"tpk_log_swizzle", @"tpk_log_cache", @"tpk_log_prefetch",
-        @"tpk_log_api", @"tpk_log_irc_channel", @"tpk_log_ui_picker",
-        @"tpk_log_favorites", @"tpk_log_orientation", @"tpk_log_image_conv",
-        @"tpk_log_dump"
-    ]) {
-        [prefs removeObjectForKey:key];
-    }
-
-    // Charger les favoris (array d'IDs 7TV)
-    NSArray *savedFavs = [prefs arrayForKey:@"tpk_favorites"];
-    if (savedFavs) {
-        _favoriteEmoteIDs = [NSMutableSet setWithArray:savedFavs];
-    }
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    // Always start from the historical defaults.  This matters after an
+    // import/reset removed a key while this singleton was already alive: an
+    // absent key must not leave the previous in-memory value enabled.
+    BOOL (^boolPreference)(NSString *, BOOL) = ^BOOL(NSString *key, BOOL fallback) {
+        return [defaults objectForKey:key] == nil ? fallback : [defaults boolForKey:key];
+    };
+    _debugLogging = boolPreference(TPKPreferenceDebug, TPK_DEBUG == 1);
+    _showFloatingButton = boolPreference(TPKPreferenceFloatingButton, NO);
+    _logsEnabled = boolPreference(TPKPreferenceLogsEnabled, YES);
+    _logErrors = boolPreference(TPKPreferenceLogErrors, YES);
+    _logChat = boolPreference(TPKPreferenceLogChat, NO);
+    _logChannelPoints = boolPreference(TPKPreferenceLogChannelPoints, NO);
+    _logTap = boolPreference(TPKPreferenceLogTap, NO);
+    _logChannelResolver = boolPreference(TPKPreferenceLogResolver, NO);
+    _logEmoteProxy = boolPreference(TPKPreferenceLogProxy, NO);
 }
 
 - (void)reloadPreferencesFromDefaults {
-    // Ne pas passer par les setters : chacun appelle -savePreferences et
-    // écraserait une partie des valeurs venant juste d'être importées.
     [self loadPreferences];
-
     dispatch_async(dispatch_get_main_queue(), ^{
-        // Ces deux réglages ont aussi un effet visuel immédiat dans une
-        // session Twitch déjà ouverte.
         self.floatingWindow.hidden = !self.showFloatingButton;
-        [[NSNotificationCenter defaultCenter]
+        [NSNotificationCenter.defaultCenter
             postNotificationName:TPKChatAppearanceConfigDidChangeNotification object:self];
     });
-    [self tpk_notifyFavoritesChanged];
 }
 
-- (void)savePreferences {
-    NSUserDefaults *prefs = [NSUserDefaults standardUserDefaults];
-    [prefs setBool:self.showPickerAnimations forKey:@"tpk_picker_anim"];
-    [prefs setBool:self.showPickerAnimationsFavoritesOnly forKey:@"tpk_picker_anim_favs"];
-    [prefs setBool:self.debugLogging         forKey:@"tpk_debug"];
-    [prefs setBool:self.showFloatingButton   forKey:@"tpk_floating_btn"];
-
-    [prefs setBool:self.logsEnabled          forKey:@"tpk_logs_enabled"];
-    [prefs setBool:self.logErrors            forKey:@"tpk_log_errors"];
-    [prefs setBool:self.logChat        forKey:@"tpk_log_chat_custom"];
-    [prefs setBool:self.logChannelPoints     forKey:@"tpk_log_channel_points"];
-    [prefs setBool:self.logTap               forKey:@"tpk_log_tap"];
-    [prefs setBool:self.logChannelResolver   forKey:@"tpk_log_channel_resolver"];
-    [prefs setBool:self.logEmoteProxy forKey:@"tpk_log_emote_proxy"];
-    [prefs synchronize];
-}
-
-- (void)_saveFavorites {
-    NSUserDefaults *prefs = [NSUserDefaults standardUserDefaults];
-    [prefs setObject:[self favoriteEmoteIDsSnapshot] forKey:@"tpk_favorites"];
-    [prefs synchronize];
-}
-
-// --- Favoris : API publique (voir tpK-core-manager.h) ---
-// La donnée (favoriteEmoteIDs) et sa persistance restent ici ; seule l'UI qui
-// l'affiche/la modifie (grille du picker, long-press) vit dans
-// TPKEmotePickerController.
-- (BOOL)isEmoteFavorited:(NSString *)emoteID {
-    if (!emoteID) return NO;
-    @synchronized (self.favoriteEmoteIDs) {
-        return [self.favoriteEmoteIDs containsObject:emoteID];
-    }
-}
-
-- (void)setEmote:(NSString *)emoteID favorited:(BOOL)favorited {
-    if (!emoteID.length) return;
-    @synchronized (self.favoriteEmoteIDs) {
-        if (favorited) {
-            [self.favoriteEmoteIDs addObject:emoteID];
-        } else {
-            [self.favoriteEmoteIDs removeObject:emoteID];
-        }
-    }
-    [self _saveFavorites];
-    [[TPKEmoteCatalog sharedCatalog]
-        setLegacyTPKFavoriteID:emoteID favorited:favorited];
-    [self tpk_notifyFavoritesChanged];
-}
-
-- (NSArray<NSString *> *)favoriteEmoteIDsSnapshot {
-    @synchronized (self.favoriteEmoteIDs) {
-        return self.favoriteEmoteIDs.allObjects;
-    }
-}
-
-- (void)replaceFavoriteEmoteIDs:(NSArray<NSString *> *)emoteIDs {
-    NSMutableSet<NSString *> *validIDs = [NSMutableSet set];
-    for (id value in emoteIDs) {
-        if ([value isKindOfClass:[NSString class]] && [(NSString *)value length] > 0) {
-            [validIDs addObject:value];
-        }
-    }
-    @synchronized (self.favoriteEmoteIDs) {
-        [self.favoriteEmoteIDs setSet:validIDs];
-    }
-    [self _saveFavorites];
-    [[TPKEmoteCatalog sharedCatalog]
-        replaceLegacyTPKFavoriteIDs:validIDs.allObjects];
-    [self tpk_notifyFavoritesChanged];
-}
-
-- (void)tpk_notifyFavoritesChanged {
+- (void)setShowFloatingButton:(BOOL)value {
+    if (_showFloatingButton == value) return;
+    _showFloatingButton = value;
+    TPKSetBoolPreference(value, TPKPreferenceFloatingButton);
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (self->_pickerController) [self->_pickerController favoritesDidChange];
-        [[NSNotificationCenter defaultCenter]
-            postNotificationName:TPKFavoritesDidChangeNotification object:self];
+        self.floatingWindow.hidden = !value;
     });
 }
+
+- (void)setDebugLogging:(BOOL)value {
+    if (_debugLogging == value) return;
+    _debugLogging = value;
+    TPKSetBoolPreference(value, TPKPreferenceDebug);
+}
+
+- (void)setLogsEnabled:(BOOL)value {
+    if (_logsEnabled == value) return;
+    _logsEnabled = value;
+    TPKSetBoolPreference(value, TPKPreferenceLogsEnabled);
+}
+
+- (void)setLogErrors:(BOOL)value {
+    if (_logErrors == value) return;
+    _logErrors = value;
+    TPKSetBoolPreference(value, TPKPreferenceLogErrors);
+}
+
+- (void)setLogChat:(BOOL)value {
+    if (_logChat == value) return;
+    _logChat = value;
+    TPKSetBoolPreference(value, TPKPreferenceLogChat);
+}
+
+- (void)setLogChannelPoints:(BOOL)value {
+    if (_logChannelPoints == value) return;
+    _logChannelPoints = value;
+    TPKSetBoolPreference(value, TPKPreferenceLogChannelPoints);
+}
+
+- (void)setLogTap:(BOOL)value {
+    if (_logTap == value) return;
+    _logTap = value;
+    TPKSetBoolPreference(value, TPKPreferenceLogTap);
+}
+
+- (void)setLogChannelResolver:(BOOL)value {
+    if (_logChannelResolver == value) return;
+    _logChannelResolver = value;
+    TPKSetBoolPreference(value, TPKPreferenceLogResolver);
+}
+
+- (void)setLogEmoteProxy:(BOOL)value {
+    if (_logEmoteProxy == value) return;
+    _logEmoteProxy = value;
+    TPKSetBoolPreference(value, TPKPreferenceLogProxy);
+}
+
+#pragma mark Lifecycle
 
 - (NSString *)currentChannelName {
-    if (_currentChannelName.length) return _currentChannelName;
-
-    TPKChannelContext *context = TPKCurrentChannelContext();
-    return context.channelName;
-}
-- (void)setCurrentChannelTwitchID:(NSString *)channelID {
-    _currentChannelTwitchID = [channelID copy];
-}
-- (void)setShowPickerAnimations:(BOOL)v   { _showPickerAnimations  = v; [self savePreferences]; }
-- (void)setShowPickerAnimationsFavoritesOnly:(BOOL)v { _showPickerAnimationsFavoritesOnly = v; [self savePreferences]; }
-- (void)setShowFloatingButton:(BOOL)v {
-    _showFloatingButton = v;
-    [self savePreferences];
-    // Afficher/masquer le bouton flottant en temps réel
-    dispatch_async(dispatch_get_main_queue(), ^{
-        self.floatingWindow.hidden = !v;
-    });
+    // The resolver is the sole source of active-channel identity; no manager
+    // ivar can become a stale fallback when it clears or changes context.
+    return TPKCurrentChannelContext().channelName;
 }
 
-- (void)setDebugLogging:(BOOL)v {
-    _debugLogging  = v;
-    [self savePreferences];
-    // "Logs console" est un simple miroir NSLog, indépendant des catégories.
+- (NSString *)currentChannelTwitchID {
+    uint32_t channelID = TPKCurrentChannelContext().channelID;
+    return channelID ? [NSString stringWithFormat:@"%u", channelID] : nil;
 }
 
-// --- Logs : interrupteur global ---
-- (void)setLogsEnabled:(BOOL)v {
-    _logsEnabled = v;
-    [self savePreferences];
-}
-
-// --- Logs : catégories ---
-- (void)setLogErrors:(BOOL)v         { _logErrors = v;         [self savePreferences]; }
-- (void)setLogChat:(BOOL)v      { _logChat = v;      [self savePreferences]; }
-- (void)setLogChannelPoints:(BOOL)v   { _logChannelPoints = v;   [self savePreferences]; }
-- (void)setLogTap:(BOOL)v             { _logTap = v;             [self savePreferences]; }
-- (void)setLogChannelResolver:(BOOL)v { _logChannelResolver = v; [self savePreferences]; }
-- (void)setLogEmoteProxy:(BOOL)v { _logEmoteProxy = v; [self savePreferences]; }
-
-
-// ============================================================
-// MARK: - Chargement des emotes d'un channel par ID Twitch
-// ============================================================
-
-- (void)loadEmotesForChannelTwitchID:(NSString *)twitchUserID {
-    if (!twitchUserID.length) return;
-    // The provider catalogue owns channel cancellation, cache-first loading,
-    // parsing and publication for all three providers.
-    [[TPKEmoteCatalog sharedCatalog]
-        loadChannelProvidersForTwitchID:twitchUserID];
-}
-
-
-// ============================================================
-// MARK: - Stockage token Twitch (intercepté depuis requêtes GQL)
-// ============================================================
-
-// N'accepte que les deux schémas réellement utilisés par Twitch. L'adblock
-// ajoute parfois un `Authorization: Basic ...` pour authentifier son proxy :
-// cette valeur ne doit surtout jamais remplacer le token OAuth Twitch utilisé
-// par Helix (badges, avatars, etc.).
-static NSString *TPKNormalizedTwitchBearerToken(NSString *value) {
-    NSString *trimmed = [value stringByTrimmingCharactersInSet:
-        NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (!trimmed.length) return nil;
-
-    NSRange separator = [trimmed rangeOfCharacterFromSet:
-        NSCharacterSet.whitespaceCharacterSet];
-    // Certaines versions de Twitch transmettent uniquement la valeur brute
-    // dans Authorization. Elle est sûre ici car la capture finale est limitée
-    // aux requêtes gql.twitch.tv. Les schémas tiers restent rejetés ci-dessous.
-    if (separator.location == NSNotFound) {
-        return [@"Bearer " stringByAppendingString:trimmed];
-    }
-    NSString *scheme = [trimmed substringToIndex:separator.location];
-    if ([scheme caseInsensitiveCompare:@"OAuth"] != NSOrderedSame &&
-        [scheme caseInsensitiveCompare:@"Bearer"] != NSOrderedSame) return nil;
-
-    NSString *credential = [[trimmed substringFromIndex:separator.location + 1]
-        stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-    if (!credential.length) return nil;
-    return [@"Bearer " stringByAppendingString:credential];
-}
-
-- (void)tpk_captureAuthorizationHeader:(NSString *)value context:(id)context {
-    NSString *normalized = TPKNormalizedTwitchBearerToken(value);
-    if (!normalized.length || !context) return;
-
-    NSString *tokenToSave = nil;
-    NSString *clientIDToSave = nil;
+- (void)setup {
     @synchronized (self) {
-        if (self.pendingClientIDHeader.length && self.pendingClientIDContext != context) {
-            self.pendingClientIDHeader = nil;
-            self.pendingClientIDContext = nil;
-        }
-        self.pendingAuthHeader = value;
-        self.pendingAuthContext = context;
-        if (self.pendingAuthHeader.length && self.pendingClientIDHeader.length &&
-            self.pendingAuthContext == self.pendingClientIDContext) {
-            tokenToSave = [self.pendingAuthHeader copy];
-            clientIDToSave = [self.pendingClientIDHeader copy];
-            self.pendingAuthHeader = nil;
-            self.pendingClientIDHeader = nil;
-            self.pendingAuthContext = nil;
-            self.pendingClientIDContext = nil;
-        }
+        if (self.didSetup) return;
+        self.didSetup = YES;
     }
-    if (tokenToSave.length && clientIDToSave.length) {
-        [self saveTwitchToken:tokenToSave clientID:clientIDToSave];
-    }
+
+    // The catalogue is the sole owner of migration and persistence for
+    // favourites.  No copy is kept by the manager.
+    TPKEmoteCatalog *catalog = TPKEmoteCatalog.sharedCatalog;
+    [catalog reloadFavoritesFromDefaults];
+    [catalog loadGlobalProviders];
 }
 
-- (void)tpk_captureClientIDHeader:(NSString *)value context:(id)context {
-    if (!value.length || !context) return;
-
-    NSString *tokenToSave = nil;
-    NSString *clientIDToSave = nil;
-    @synchronized (self) {
-        if (self.pendingAuthHeader.length && self.pendingAuthContext != context) {
-            self.pendingAuthHeader = nil;
-            self.pendingAuthContext = nil;
-        }
-        self.pendingClientIDHeader = value;
-        self.pendingClientIDContext = context;
-        if (self.pendingAuthHeader.length && self.pendingClientIDHeader.length &&
-            self.pendingAuthContext == self.pendingClientIDContext) {
-            tokenToSave = [self.pendingAuthHeader copy];
-            clientIDToSave = [self.pendingClientIDHeader copy];
-            self.pendingAuthHeader = nil;
-            self.pendingClientIDHeader = nil;
-            self.pendingAuthContext = nil;
-            self.pendingClientIDContext = nil;
-        }
-    }
-    if (tokenToSave.length && clientIDToSave.length) {
-        [self saveTwitchToken:tokenToSave clientID:clientIDToSave];
-    }
-}
+#pragma mark Twitch credentials
 
 - (NSDictionary<NSString *, NSString *> *)tpk_twitchCredentialsSnapshot {
     @synchronized (self) {
         if (!self.twitchToken.length || !self.twitchClientID.length) return @{};
-        return @{
-            @"Authorization": self.twitchToken,
-            @"Client-ID": self.twitchClientID
-        };
+        return @{ @"Authorization": self.twitchToken,
+                  @"Client-ID": self.twitchClientID };
     }
 }
 
 - (void)saveTwitchToken:(NSString *)token clientID:(NSString *)clientID {
-    if (!token.length || !clientID.length) return;
-
-    // Twitch pose généralement "OAuth" sur GQL ; Helix exige "Bearer".
-    // Le normaliseur rejette également les credentials Basic du proxy vidéo.
-    NSString *normalizedToken = TPKNormalizedTwitchBearerToken(token);
-    if (!normalizedToken.length) {
-        [self log:@"⚠️ Credentials Twitch ignorés: schéma Authorization non OAuth/Bearer"];
+    NSString *authorization = TPKNormalizedAuthorization(token);
+    NSString *client = TPKNormalizedClientID(clientID);
+    if (!authorization.length || !client.length) {
+        if (token.length || clientID.length)
+            [self log:@"⚠️ Credentials Twitch ignorés: Authorization ou Client-ID invalide"];
         return;
     }
-    BOOL credentialsChanged = NO;
+
+    BOOL changed = NO;
     @synchronized (self) {
-        // Une capture complète invalide toute valeur partielle précédente,
-        // même si le couple est déjà celui actuellement stocké.
-        self.pendingAuthHeader = nil;
-        self.pendingClientIDHeader = nil;
-        self.pendingAuthContext = nil;
-        self.pendingClientIDContext = nil;
-        credentialsChanged = !([normalizedToken isEqualToString:self.twitchToken] &&
-                               [clientID isEqualToString:self.twitchClientID]);
-        if (credentialsChanged) {
-            self.twitchToken = normalizedToken;
-            self.twitchClientID = clientID;
+        changed = ![authorization isEqualToString:self.twitchToken] ||
+            ![client isEqualToString:self.twitchClientID];
+        if (changed) {
+            self.twitchToken = authorization;
+            self.twitchClientID = client;
         }
     }
-    if (!credentialsChanged) return;
-    [[NSNotificationCenter defaultCenter]
-        postNotificationName:TPKTwitchCredentialsDidUpdateNotification object:self];
-}
-
-
-// ============================================================
-// MARK: - Accès aux emotes
-// ============================================================
-
-- (NSURL *)cdnURLForEmote:(TPKEmote *)emote {
-    if (!emote) return nil;
-    // Keep the compatibility CDN helper on the provider-agnostic setting.
-    // emote7TVResolution is only an alias for old imports/exports.
-    NSInteger resolution = [TPKChatAppearanceConfig sharedConfig].emoteImageResolution;
-    resolution = MIN(4, MAX(1, resolution));
-    return [NSURL URLWithString:
-            [NSString stringWithFormat:@"%@/%@/%ldx.webp",
-             TPK_CDN_BASE, emote.emoteID, (long)resolution]];
-}
-
-
-// ============================================================
-// MARK: - Picker d'emotes 7TV (délégué à TPKEmotePickerController)
-//
-// désormais dans TPKEmotePickerController  — voir ces fichiers. Le manager garde uniquement la
-// donnée persistée (favoriteEmoteIDs, cf. plus haut) et cette façade, pour
-// que tpK-core-runtime-hooks.m n'ait rien à changer.
-// ============================================================
-
-- (TPKEmotePickerController *)pickerController {
-    if (!_pickerController) {
-        _pickerController = [[TPKEmotePickerController alloc] init];
-    }
-    return _pickerController;
-}
-
-- (void)toggleEmotePickerForChatInputView:(UIView *)chatInputView {
-    [self.pickerController toggleEmotePickerForChatInputView:chatInputView];
-}
-
-- (void)cleanupPickerForStreamCloseIfOwnedByChatInputView:(UIView *)chatInputView {
-    [self.pickerController cleanupPickerForStreamCloseIfOwnedByChatInputView:chatInputView];
-}
-
-
-// ============================================================
-// MARK: - Bouton de paramètres flottant
-// ============================================================
-
-- (void)addSettingsButton {
+    if (!changed) return;
     dispatch_async(dispatch_get_main_queue(), ^{
-
-        // ── Trouver la UIWindowScene ──────────────────────────────────────────
-        UIWindowScene *windowScene = nil;
-        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-            if ([scene isKindOfClass:[UIWindowScene class]]) {
-                windowScene = (UIWindowScene *)scene;
-                break;
-            }
-        }
-
-        // ── Créer la fenêtre flottante ────────────────────────────────────────
-        // Une UIWindow dédiée à windowLevel StatusBar+1 flotte au-dessus de
-        // TOUTES les pages de Twitch (navigation, stream, chat, settings...).
-        // Contrairement à un addSubview:keyWindow, elle n'est jamais couverte
-        // par les transitions de navigation.
-        TPKFloatingWindow *floatingWin;
-        if (windowScene) {
-            floatingWin = [[TPKFloatingWindow alloc] initWithWindowScene:windowScene];
-        } else {
-            floatingWin = [[TPKFloatingWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
-        }
-        floatingWin.windowLevel     = UIWindowLevelStatusBar + 1;
-        floatingWin.backgroundColor = [UIColor clearColor];
-        // Respecter la préférence dès la création de la fenêtre. Sans cela,
-        // le bouton apparaissait toujours au lancement, même si sa valeur par
-        // défaut (ou la préférence enregistrée) était désactivée.
-        floatingWin.hidden          = !self.showFloatingButton;
-
-        // rootViewController requis sous iOS 13+
-        // CRITICAL : doit retourner UIInterfaceOrientationMaskAll
-        // sinon iOS bloque la rotation dans TOUTE l'app car il consulte
-        // supportedInterfaceOrientations sur TOUTES les fenêtres visibles.
-        UIViewController *rootVC = [[UIViewController alloc] init];
-        rootVC.view.backgroundColor = [UIColor clearColor];
-
-        // Créer une sous-classe dynamique qui autorise toutes les orientations
-        static Class TPKFloatingRootVC = nil;
-        static dispatch_once_t onceVC;
-        dispatch_once(&onceVC, ^{
-            TPKFloatingRootVC = objc_allocateClassPair([UIViewController class],
-                                                           "TPKFloatingRootVC", 0);
-            class_addMethod(TPKFloatingRootVC,
-                @selector(supportedInterfaceOrientations),
-                imp_implementationWithBlock(^UIInterfaceOrientationMask(id _){
-                    return UIInterfaceOrientationMaskAll;
-                }), "I@:");
-            class_addMethod(TPKFloatingRootVC,
-                @selector(shouldAutorotate),
-                imp_implementationWithBlock(^BOOL(id _){ return YES; }),
-                "B@:");
-            objc_registerClassPair(TPKFloatingRootVC);
-        });
-        object_setClass(rootVC, TPKFloatingRootVC);
-
-        floatingWin.rootViewController = rootVC;
-
-        self.floatingWindow = floatingWin;
-
-        // ── Créer le bouton ───────────────────────────────────────────────────
-        CGRect screen = [UIScreen mainScreen].bounds;
-        CGFloat size = 44.0, margin = 16.0;
-        UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
-        btn.frame = CGRectMake(screen.size.width  - size - margin,
-                               screen.size.height - size - margin - 80.0,
-                               size, size);
-        btn.backgroundColor     = [UIColor colorWithWhite:0.0 alpha:0.92];
-        btn.layer.cornerRadius  = size / 2.0;
-        btn.layer.borderWidth   = 1.0;
-        btn.layer.borderColor   = [UIColor colorWithWhite:1.0 alpha:0.85].CGColor;
-        btn.layer.shadowColor   = [UIColor blackColor].CGColor;
-        btn.layer.shadowOffset  = CGSizeMake(0, 2);
-        btn.layer.shadowRadius  = 4;
-        btn.layer.shadowOpacity = 0.4;
-        NSData *tpkData = [[NSData alloc]
-            initWithBase64EncodedString:kTPKTwitchPlusKLogoBase64
-                                options:NSDataBase64DecodingIgnoreUnknownCharacters];
-        UIImage *tpkImg = [UIImage imageWithData:tpkData scale:UIScreen.mainScreen.scale];
-        if (tpkImg) {
-            CGFloat maxSide = size - 16.0;
-            CGSize src = tpkImg.size;
-            CGFloat ratio = MIN(maxSide / MAX(src.width, 1.0), maxSide / MAX(src.height, 1.0));
-            CGSize dst = CGSizeMake(src.width * ratio, src.height * ratio);
-            UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
-            format.opaque = NO;
-            format.scale = UIScreen.mainScreen.scale;
-            UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc]
-                initWithSize:CGSizeMake(maxSide, maxSide) format:format];
-            UIImage *fitted = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
-                [tpkImg drawInRect:CGRectMake((maxSide - dst.width) / 2.0,
-                                              (maxSide - dst.height) / 2.0,
-                                              dst.width, dst.height)];
-            }];
-            UIImage *logo = [fitted imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
-            [btn setImage:logo forState:UIControlStateNormal];
-            btn.imageView.contentMode = UIViewContentModeScaleAspectFit;
-        }
-        [btn addTarget:self action:@selector(settingsButtonTapped:)
-      forControlEvents:UIControlEventTouchUpInside];
-        [btn addGestureRecognizer:[[UIPanGestureRecognizer alloc]
-            initWithTarget:self action:@selector(handleSettingsButtonDrag:)]];
-
-        [rootVC.view addSubview:btn];
-        self.settingsButton = btn;
-
+        [NSNotificationCenter.defaultCenter
+            postNotificationName:TPKTwitchCredentialsDidUpdateNotification object:self];
     });
 }
 
-- (void)settingsButtonTapped:(UIButton *)sender {
+#pragma mark Floating button and settings
+
+- (void)addSettingsButton {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.floatingWindow) {
+            self.floatingWindow.hidden = !self.showFloatingButton;
+            return;
+        }
+
+        UIWindowScene *scene = TPKCurrentWindowScene();
+        TPKFloatingWindow *window = scene
+            ? [[TPKFloatingWindow alloc] initWithWindowScene:scene]
+            : [[TPKFloatingWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+        window.windowLevel = UIWindowLevelStatusBar + 1.0;
+        window.backgroundColor = UIColor.clearColor;
+
+        TPKManagerRootViewController *root = [TPKManagerRootViewController new];
+        root.view.backgroundColor = UIColor.clearColor;
+        window.rootViewController = root;
+        self.floatingWindow = window;
+
+        CGFloat size = 44.0;
+        CGFloat margin = 16.0;
+        CGRect bounds = root.view.bounds;
+        if (CGRectIsEmpty(bounds)) bounds = UIScreen.mainScreen.bounds;
+        UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+        button.frame = CGRectMake(MAX(0, CGRectGetWidth(bounds) - size - margin),
+                                  MAX(0, CGRectGetHeight(bounds) - size - margin - 80.0),
+                                  size, size);
+        button.backgroundColor = [UIColor colorWithWhite:0 alpha:0.92];
+        button.layer.cornerRadius = size / 2.0;
+        button.layer.borderWidth = 1.0;
+        button.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.85].CGColor;
+        button.layer.shadowColor = UIColor.blackColor.CGColor;
+        button.layer.shadowOffset = CGSizeMake(0, 2);
+        button.layer.shadowRadius = 4;
+        button.layer.shadowOpacity = 0.4;
+
+        NSData *data = [[NSData alloc]
+            initWithBase64EncodedString:kTPKTwitchPlusKLogoBase64
+                                options:NSDataBase64DecodingIgnoreUnknownCharacters];
+        UIImage *image = [UIImage imageWithData:data scale:UIScreen.mainScreen.scale];
+        if (image) {
+            CGFloat side = size - 16.0;
+            CGFloat ratio = MIN(side / MAX(image.size.width, 1.0),
+                                side / MAX(image.size.height, 1.0));
+            CGSize target = CGSizeMake(image.size.width * ratio, image.size.height * ratio);
+            UIGraphicsImageRendererFormat *format =
+                [UIGraphicsImageRendererFormat preferredFormat];
+            format.opaque = NO;
+            format.scale = UIScreen.mainScreen.scale;
+            UIGraphicsImageRenderer *renderer =
+                [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(side, side)
+                                                       format:format];
+            UIImage *fitted = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+                [image drawInRect:CGRectMake((side - target.width) / 2.0,
+                                             (side - target.height) / 2.0,
+                                             target.width, target.height)];
+            }];
+            [button setImage:[fitted imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal]
+                    forState:UIControlStateNormal];
+            button.imageView.contentMode = UIViewContentModeScaleAspectFit;
+        }
+        [button addTarget:self action:@selector(tpk_settingsButtonTapped:)
+         forControlEvents:UIControlEventTouchUpInside];
+        [button addGestureRecognizer:[[UIPanGestureRecognizer alloc]
+            initWithTarget:self action:@selector(tpk_dragSettingsButton:)]];
+        [root.view addSubview:button];
+        self.settingsButton = button;
+        window.hidden = !self.showFloatingButton;
+    });
+}
+
+- (void)tpk_settingsButtonTapped:(UIButton *)button {
+    (void)button;
     [self presentSettingsMenu];
+}
+
+- (void)tpk_dragSettingsButton:(UIPanGestureRecognizer *)gesture {
+    UIView *button = gesture.view;
+    UIView *parent = button.superview;
+    if (!button || !parent) return;
+    CGPoint translation = [gesture translationInView:parent];
+    CGFloat halfWidth = button.bounds.size.width / 2.0;
+    CGFloat halfHeight = button.bounds.size.height / 2.0;
+    button.center = CGPointMake(
+        MAX(halfWidth, MIN(CGRectGetWidth(parent.bounds) - halfWidth,
+                           button.center.x + translation.x)),
+        MAX(halfHeight, MIN(CGRectGetHeight(parent.bounds) - halfHeight,
+                            button.center.y + translation.y)));
+    [gesture setTranslation:CGPointZero inView:parent];
 }
 
 - (void)presentSettingsMenu {
     dispatch_async(dispatch_get_main_queue(), ^{
-        // ── Créer une UIWindow dédiée au menu ────────────────────────────────
-        // On présente depuis NOTRE fenêtre (pas Twitch) → le containerView du
-        // UIPresentationController est 100% sous notre contrôle → taille fixe
-        // respectée en portrait ET en paysage, quelle que soit la config Twitch.
-        UIWindowScene *scene = nil;
-        for (UIScene *s in [UIApplication sharedApplication].connectedScenes)
-            if ([s isKindOfClass:[UIWindowScene class]]) { scene = (UIWindowScene *)s; break; }
-
-        UIWindow *menuWin = scene
+        if (self.menuWindow) return;
+        UIWindowScene *scene = TPKCurrentWindowScene();
+        UIWindow *window = scene
             ? [[UIWindow alloc] initWithWindowScene:scene]
-            : [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
-        menuWin.windowLevel     = UIWindowLevelStatusBar + 2; // au-dessus du bouton flottant
-        menuWin.backgroundColor = [UIColor clearColor];
+            : [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+        window.windowLevel = UIWindowLevelStatusBar + 2.0;
+        window.backgroundColor = UIColor.clearColor;
 
-        // rootVC transparent — sert uniquement de présentateur
-        // Même fix : supporter toutes les orientations
-        UIViewController *rootVC = [[UIViewController alloc] init];
-        rootVC.view.backgroundColor = [UIColor clearColor];
-        object_setClass(rootVC, NSClassFromString(@"TPKFloatingRootVC"));
-        menuWin.rootViewController = rootVC;
-        menuWin.hidden = NO;
-        self.menuWindow = menuWin; // retenu fortement jusqu'à la fermeture
+        TPKManagerRootViewController *root = [TPKManagerRootViewController new];
+        root.view.backgroundColor = UIColor.clearColor;
+        window.rootViewController = root;
+        self.menuWindow = window;
 
-        TPKSettingsController *vc = [[TPKSettingsController alloc] init];
-        vc.openedAsModal = YES;
-        // TPKSettingsNavController : UIModalPresentationCustom +
-        // TPKPresentationController → 360×520pt centré dans menuWin.
-        TPKSettingsNavController *nav = [[TPKSettingsNavController alloc] initWithRootViewController:vc];
+        TPKSettingsController *settings = [TPKSettingsController new];
+        settings.openedAsModal = YES;
+        TPKManagerNavigationController *navigation =
+            [[TPKManagerNavigationController alloc] initWithRootViewController:settings];
 
         __weak typeof(self) weakSelf = self;
-        [rootVC presentViewController:nav animated:YES completion:nil];
-
-        // Libérer la fenêtre quand le menu est fermé
-        // On observe la disparition du nav via viewDidDisappear dans une catégorie légère.
-        // Méthode simple : polling via le completion du dismiss depuis le bouton Close.
-        // Le bouton Close appelle dismissViewControllerAnimated:completion: →
-        // on swizzle pas, on utilise un bloc de notification.
-        __block id observer = nil;
-        observer = [[NSNotificationCenter defaultCenter]
-            addObserverForName:@"TPKMenuDidDismiss"
+        self.menuDismissObserver = [NSNotificationCenter.defaultCenter
+            addObserverForName:TPKMenuDidDismissNotification
                         object:nil
-                         queue:[NSOperationQueue mainQueue]
-                    usingBlock:^(NSNotification *n) {
-            weakSelf.menuWindow.hidden = YES;
-            weakSelf.menuWindow = nil;
-            if (observer) {
-                [[NSNotificationCenter defaultCenter] removeObserver:observer];
-                observer = nil;
-            }
+                         queue:NSOperationQueue.mainQueue
+                    usingBlock:^(__unused NSNotification *note) {
+            [weakSelf tpk_closeMenuWindow];
         }];
+        window.hidden = NO;
+        [root presentViewController:navigation animated:YES completion:nil];
     });
 }
 
-- (void)handleSettingsButtonDrag:(UIPanGestureRecognizer *)gesture {
-    UIView *btn = gesture.view, *parent = btn.superview;
-    if (!parent) return;
-    CGPoint t = [gesture translationInView:parent];
-    CGFloat hw = btn.bounds.size.width/2, hh = btn.bounds.size.height/2;
-    btn.center = CGPointMake(
-        MAX(hw, MIN(parent.bounds.size.width  - hw, btn.center.x + t.x)),
-        MAX(hh, MIN(parent.bounds.size.height - hh, btn.center.y + t.y)));
-    [gesture setTranslation:CGPointZero inView:parent];
+- (void)tpk_closeMenuWindow {
+    if (self.menuDismissObserver) {
+        [NSNotificationCenter.defaultCenter removeObserver:self.menuDismissObserver];
+        self.menuDismissObserver = nil;
+    }
+    self.menuWindow.hidden = YES;
+    self.menuWindow = nil;
 }
 
+#pragma mark Logging
 
-// ============================================================
-// MARK: - Classification automatique des logs par catégorie
-// ============================================================
-// Seuls les marqueurs explicites sont reconnus.
-static BOOL tpk_categoryForMessage(NSString *msg, TPKLogCategory *outCategory) {
-    if (!msg.length || !outCategory) return NO;
-    if ([msg hasPrefix:@"[EmoteProxy]"]) {
-        *outCategory = TPKLogCategoryEmoteProxy;
+static BOOL TPKCategoryForMessage(NSString *message, TPKLogCategory *category) {
+    if (!message.length || !category) return NO;
+    if ([message hasPrefix:@"[EmoteProxy]"]) {
+        *category = TPKLogCategoryEmoteProxy;
         return YES;
     }
-    if ([msg hasPrefix:@"[ChannelResolver]"]) {
-        *outCategory = TPKLogCategoryChannelResolver;
+    if ([message hasPrefix:@"[ChannelResolver]"]) {
+        *category = TPKLogCategoryChannelResolver;
         return YES;
     }
-
-    // Marqueurs explicites uniquement.
-    if ([msg rangeOfString:@"[ChannelPoints]"].location != NSNotFound) {
-        *outCategory = TPKLogCategoryChannelPoints;
+    if ([message containsString:@"[ChannelPoints]"]) {
+        *category = TPKLogCategoryChannelPoints;
         return YES;
     }
-    if ([msg rangeOfString:@"[Chat]"].location != NSNotFound) {
-        *outCategory = TPKLogCategoryChat;
+    if ([message containsString:@"[Chat]"]) {
+        *category = TPKLogCategoryChat;
         return YES;
     }
-    if ([msg rangeOfString:@"❌"].location != NSNotFound ||
-        [msg rangeOfString:@"⚠️"].location != NSNotFound) {
-        *outCategory = TPKLogCategoryError;
+    if ([message containsString:@"\u274c"] || [message containsString:@"\u26a0\ufe0f"]) {
+        *category = TPKLogCategoryError;
         return YES;
     }
-    // Tap Logger : ligne d'en-tête 👆 + sous-lignes indentées de 2 espaces
-    // (FIRST_RESPONDER, HIT, VC, hiérarchie, fin de bloc).
-    if ([msg hasPrefix:@"👆"] || [msg hasPrefix:@"  "] ||
-        [msg rangeOfString:@"FIRST_RESPONDER"].location != NSNotFound ||
-        [msg rangeOfString:@"HIT:"].location != NSNotFound ||
-        [msg rangeOfString:@"fin hiérarchie"].location != NSNotFound) {
-        *outCategory = TPKLogCategoryTap;
+    if ([message hasPrefix:@"\U0001f446"] || [message hasPrefix:@"  "] ||
+        [message containsString:@"FIRST_RESPONDER"] ||
+        [message containsString:@"HIT:"] ||
+        [message containsString:@"fin hi\u00e9rarchie"]) {
+        *category = TPKLogCategoryTap;
         return YES;
     }
     return NO;
 }
 
-- (BOOL)tpk_isCategoryEnabled:(TPKLogCategory)cat {
-    switch (cat) {
-        case TPKLogCategoryError:         return self.logErrors;
-        case TPKLogCategoryChat:    return self.logChat;
+- (BOOL)tpk_isCategoryEnabled:(TPKLogCategory)category {
+    switch (category) {
+        case TPKLogCategoryError: return self.logErrors;
+        case TPKLogCategoryChat: return self.logChat;
         case TPKLogCategoryChannelPoints: return self.logChannelPoints;
-        case TPKLogCategoryTap:           return self.logTap;
+        case TPKLogCategoryTap: return self.logTap;
         case TPKLogCategoryChannelResolver: return self.logChannelResolver;
         case TPKLogCategoryEmoteProxy: return self.logEmoteProxy;
     }
     return NO;
 }
 
-// ============================================================
-// MARK: - Logging
-// ============================================================
-
 - (void)log:(NSString *)format, ... {
-    if (!self.logsEnabled) return;
-    va_list args;
-    va_start(args, format);
-    NSString *msg = [[NSString alloc] initWithFormat:format arguments:args];
-    va_end(args);
+    if (!self.logsEnabled || !format.length) return;
+    va_list arguments;
+    va_start(arguments, format);
+    NSString *message = [[NSString alloc] initWithFormat:format arguments:arguments];
+    va_end(arguments);
+    TPKLogCategory category;
+    if (!TPKCategoryForMessage(message, &category) ||
+        ![self tpk_isCategoryEnabled:category]) return;
 
-    // Ignorer les lignes désactivées ou non reconnues.
-    TPKLogCategory cat;
-    if (!tpk_categoryForMessage(msg, &cat)) return;
-    if (![self tpk_isCategoryEnabled:cat]) return;
-
-    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
-    fmt.dateFormat = @"HH:mm:ss.SSS";
-    NSString *line = [NSString stringWithFormat:@"[%@] %@",
-                      [fmt stringFromDate:[NSDate date]], msg];
-
-    // Toujours écrire dans le buffer in-app (visible dans l'écran Logs 7TV)
     [self.logLock lock];
+    // NSDateFormatter is reused but protected by the same lock as the buffer;
+    // this keeps timestamp formatting safe when logs arrive from many hooks.
+    NSString *line = [NSString stringWithFormat:@"[%@] %@",
+                      [self.logFormatter stringFromDate:NSDate.date], message];
     [self.logBuffer addObject:line];
-    if (self.logBuffer.count > TPK_LOG_BUFFER_MAX) {
-        [self.logBuffer removeObjectsInRange:
-         NSMakeRange(0, self.logBuffer.count - TPK_LOG_BUFFER_MAX)];
+    if (self.logBuffer.count > TPKLogBufferMax) {
+        NSUInteger excess = self.logBuffer.count - TPKLogBufferMax;
+        [self.logBuffer removeObjectsInRange:NSMakeRange(0, excess)];
     }
+    BOOL shouldNotify = !self.logNotificationScheduled;
+    self.logNotificationScheduled = YES;
     [self.logLock unlock];
 
-    // NSLog console uniquement si debugLogging activé (mirroring Console.app)
-    if (self.debugLogging) {
-        NSLog(@"[TwitchTPK] %@", msg);
+    if (self.debugLogging) NSLog(@"[TwitchTPK] %@", message);
+    if (shouldNotify) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self.logLock lock];
+            self.logNotificationScheduled = NO;
+            [self.logLock unlock];
+            [NSNotificationCenter.defaultCenter
+                postNotificationName:TPKLogsDidUpdateNotification
+                              object:self userInfo:@{ @"line": line }];
+        });
     }
-
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [[NSNotificationCenter defaultCenter]
-            postNotificationName:TPKLogsDidUpdateNotification
-                          object:self userInfo:@{@"line": line}];
-    });
 }
 
 - (NSArray<NSString *> *)allLogs {
     [self.logLock lock];
-    NSArray *copy = [self.logBuffer copy];
+    NSArray *result = self.logBuffer.copy;
     [self.logLock unlock];
-    return copy;
+    return result;
 }
 
 - (void)clearLogs {
@@ -934,57 +648,38 @@ static BOOL tpk_categoryForMessage(NSString *msg, TPKLogCategory *outCategory) {
     [self.logBuffer removeAllObjects];
     [self.logLock unlock];
     dispatch_async(dispatch_get_main_queue(), ^{
-        [[NSNotificationCenter defaultCenter]
+        [NSNotificationCenter.defaultCenter
             postNotificationName:TPKLogsDidUpdateNotification
-                          object:self userInfo:@{@"cleared": @YES}];
+                          object:self userInfo:@{ @"cleared": @YES }];
     });
 }
 
-
-// ============================================================
-// MARK: - Cache : vidage complet
-// ============================================================
+#pragma mark Cache coordination
 
 - (void)clearAllCaches {
     [self clearAllCachesWithCompletion:nil];
 }
 
 - (void)clearAllCachesWithCompletion:(void (^)(NSUInteger))completion {
-    NSUInteger clearedEmoteCount = (NSUInteger)[TPKURLProtocol cachedEmoteCount];
+    NSUInteger diskBytes = completion ? [TPKURLProtocol sharedEmoteCache].currentDiskUsage : 0;
+    dispatch_group_t group = dispatch_group_create();
 
-    // Empêche tout téléchargement/décodage déjà en vol de repeupler les
-    // caches après l'action utilisateur.
-    [[TPKEmoteImageCache sharedCache] clearAllCaches];
-    [[TPKEmoteAnimationEngine sharedEngine] clearAllCachedFrames];
-
-    NSString *channelID = [self.currentChannelTwitchID copy];
-    dispatch_group_t clearing = dispatch_group_create();
-
-    dispatch_group_enter(clearing);
-    [TPKURLProtocol clearAllEmoteCachesWithCompletion:^(NSUInteger ignoredCount) {
-        dispatch_group_leave(clearing);
+    dispatch_group_enter(group);
+    [TPKURLProtocol clearAllEmoteCachesWithCompletion:^{
+        dispatch_group_leave(group);
     }];
 
-    // Les providers BTTV/FFZ/7TV gardent leurs propres snapshots JSON.
-    // Le catalogue annule les requêtes en vol et supprime aussi les anciens
-    // fichiers s7tv/ migrés, puis publie une nouvelle génération.
-    dispatch_group_enter(clearing);
-    [[TPKEmoteCatalog sharedCatalog]
-        clearCachedDataWithCompletion:^{
-            dispatch_group_leave(clearing);
-        }];
+    dispatch_group_enter(group);
+    [TPKEmoteCatalog.sharedCatalog clearCachedDataWithCompletion:^{
+        dispatch_group_leave(group);
+    }];
 
-    // Ne relire les catalogues qu'une fois les fichiers réellement
-    // supprimés. L'ancienne version lançait le reload immédiatement et
-    // pouvait donc relire le JSON juste avant sa suppression.
-    dispatch_group_notify(clearing, dispatch_get_main_queue(), ^{
-        if (self->_pickerController) {
-            [self->_pickerController invalidateSortCache];
-            [self->_pickerController favoritesDidChange];
-        }
-        [[TPKEmoteCatalog sharedCatalog] loadGlobalProviders];
-        if (channelID.length) [self loadEmotesForChannelTwitchID:channelID];
-        if (completion) completion(clearedEmoteCount);
+    dispatch_group_notify(group, dispatch_get_main_queue(), ^{
+        TPKEmoteCatalog *catalog = TPKEmoteCatalog.sharedCatalog;
+        NSString *channelID = self.currentChannelTwitchID;
+        [catalog loadGlobalProviders];
+        if (channelID.length) [catalog loadChannelProvidersForTwitchID:channelID];
+        if (completion) completion(diskBytes);
     });
 }
 

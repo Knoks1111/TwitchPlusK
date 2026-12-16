@@ -20,8 +20,13 @@ static BOOL TPKIsTwitchGQL(NSURLRequest *request) {
         [url.path isEqualToString:@"/gql"] && ![request valueForHTTPHeaderField:@"X-TAS-Internal"].length;
 }
 
+static BOOL TPKAutoClaimLogsEnabled(void) {
+    TPKManager *manager = TPKManager.sharedManager;
+    return manager.logsEnabled && manager.logChannelPoints;
+}
+
 static void TPKAutoClaimLog(NSString *message) {
-    [[TPKManager sharedManager] log:@"[ChannelPoints] [AutoClaim] %@", message];
+    if (TPKAutoClaimLogsEnabled()) [[TPKManager sharedManager] log:@"[ChannelPoints] [AutoClaim] %@", message];
 }
 
 static NSDictionary *TPKPointsObject(id object) {
@@ -83,8 +88,9 @@ static void TPKClaimPoints(NSString *claimID, NSString *channelID, NSString *sou
     [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     request.HTTPBody = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
     if (!request.HTTPBody.length) return;
-    TPKAutoClaimLog([NSString stringWithFormat:@"Bonus detected via %@, sending claim", source]);
+    if (TPKAutoClaimLogsEnabled()) TPKAutoClaimLog([NSString stringWithFormat:@"Bonus detected via %@, sending claim", source]);
     [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        if (!TPKAutoClaimLogsEnabled()) return;
         NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
         id json = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
         NSDictionary *result = TPKPointsObject([TPKPointsObject(json) objectForKey:@"data"]);

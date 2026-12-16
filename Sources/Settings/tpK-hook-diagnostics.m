@@ -6,7 +6,6 @@
 #import "Settings/tpK-hook-diagnostics.h"
 #import "Adblock/tpK-adblock-settings.h"
 #import "Emote/tpK-emote-catalog.h"
-#import "Picker/tpK-picker-controller.h"
 #import "Settings/tpK-chat-appearance-config.h"
 #import <objc/runtime.h>
 #import <os/log.h>
@@ -306,20 +305,12 @@ void TPKHookDiagnosticsRegisterKnownTargets(void) {
             @[@"NSURLSession"], @"dataTaskWithRequest:", NO,
             TPKHookDiagnosticGroupTwitchPlusK);
         TPKHookDiagnosticRegister(
+            @"[TwitchPlusK] NSURLSession -dataTaskWithURL:",
+            @[@"NSURLSession"], @"dataTaskWithURL:", NO,
+            TPKHookDiagnosticGroupTwitchPlusK);
+        TPKHookDiagnosticRegister(
             @"[TwitchPlusK] NSURLSession -uploadTaskWithRequest:fromData:",
             @[@"NSURLSession"], @"uploadTaskWithRequest:fromData:", NO,
-            TPKHookDiagnosticGroupTwitchPlusK);
-        TPKHookDiagnosticRegister(
-            @"[TwitchPlusK] NSMutableURLRequest -setValue:forHTTPHeaderField:",
-            @[@"NSMutableURLRequest"], @"setValue:forHTTPHeaderField:", NO,
-            TPKHookDiagnosticGroupTwitchPlusK);
-        TPKHookDiagnosticRegister(
-            @"[TwitchPlusK] NSMutableURLRequest -setAllHTTPHeaderFields:",
-            @[@"NSMutableURLRequest"], @"setAllHTTPHeaderFields:", NO,
-            TPKHookDiagnosticGroupTwitchPlusK);
-        TPKHookDiagnosticRegister(
-            @"[TwitchPlusK] NSURLSessionConfiguration -setHTTPAdditionalHeaders:",
-            @[@"NSURLSessionConfiguration"], @"setHTTPAdditionalHeaders:", NO,
             TPKHookDiagnosticGroupTwitchPlusK);
         TPKHookDiagnosticRegister(
             @"[TwitchPlusK] NSURLSessionWebSocketTask -receiveMessageWithCompletionHandler:",
@@ -330,7 +321,7 @@ void TPKHookDiagnosticsRegisterKnownTargets(void) {
             @[@"NSURLSessionWebSocketTask"], @"sendMessage:completionHandler:", NO,
             TPKHookDiagnosticGroupTwitchPlusK);
         TPKHookDiagnosticRegister(
-            @"[TwitchPlusK] UIView -didMoveToWindow (chat/picker)",
+            @"[TwitchPlusK] UIView -didMoveToWindow (chat)",
             @[@"UIView"], @"didMoveToWindow", NO,
             TPKHookDiagnosticGroupTwitchPlusK);
         TPKHookDiagnosticRegister(
@@ -417,17 +408,11 @@ NSArray<NSDictionary<NSString *, id> *> *TPKHookDiagnosticItems(void) {
                                                             classMethod)),
         }];
     }
-    [items addObject:@{
-        @"name": @"[TwitchPlusK] Picker button (visible in chat)",
-        @"group": @(TPKHookDiagnosticGroupTwitchPlusK),
-        @"applicable": @(TPKChatAppearanceConfig.sharedConfig.pickerButtonEnabled && TPKPickerChatButtonReady()),
-        @"present": @(TPKPickerChatButtonReady()),
-    }];
     return items.copy;
 }
 
 NSArray<NSDictionary<NSString *, id> *> *TPKEmoteProviderDiagnosticItems(void) {
-    TPKEmoteCatalog *catalog = [TPKEmoteCatalog sharedCatalog];
+    TPKEmoteCatalogView *view = [TPKEmoteCatalog sharedCatalog].view;
     NSArray<NSNumber *> *providers = @[
         @(TPKEmoteProviderIDTPK),
         @(TPKEmoteProviderIDBTTV),
@@ -439,27 +424,25 @@ NSArray<NSDictionary<NSString *, id> *> *TPKEmoteProviderDiagnosticItems(void) {
     for (NSNumber *providerNumber in providers) {
         TPKEmoteProviderID provider =
             (TPKEmoteProviderID)providerNumber.integerValue;
-        TPKEmoteProviderSnapshot *snapshot =
-            [catalog snapshotForProvider:provider];
+        TPKEmoteProviderState state = [view stateForProvider:provider];
+        NSString *error = [view errorMessageForProvider:provider];
         NSMutableSet<NSString *> *identifiers = [NSMutableSet set];
-        BOOL available = NO;
-        NSString *error = snapshot.errorMessage;
-        for (TPKEmoteSection *section in snapshot.sections) {
-            available |= section.loaded;
-            if (!error.length && section.errorMessage.length) error = section.errorMessage;
-            for (TPKEmoteDescriptor *emote in section.emotes) [identifiers addObject:emote.emoteID];
-        }
+        for (TPKEmoteDescriptor *emote in [view allEmotesForProvider:provider])
+            [identifiers addObject:emote.emoteID];
         NSUInteger count = identifiers.count;
-        available |= count > 0;
+        BOOL loaded = [view hasLoadedScope:TPKEmoteScopeGlobal provider:provider channel:nil] ||
+            (view.activeChannelID.length &&
+             [view hasLoadedScope:TPKEmoteScopeChannel provider:provider channel:view.activeChannelID]);
+        BOOL available = loaded || count > 0;
 
         NSMutableDictionary<NSString *, id> *item = [@{
             @"name": [NSString stringWithFormat:@"%@ API",
                       TPKEmoteProviderName(provider)],
             @"provider": providerNumber,
             @"enabled": @YES,
-            @"state": @(snapshot.state),
+            @"state": @(state),
             @"count": @(count),
-            @"partial": @(available && (snapshot.state == TPKEmoteProviderStateError || error.length)),
+            @"partial": @(available && (state == TPKEmoteProviderStateError || error.length)),
         } mutableCopy];
         if (error.length) {
             item[@"errorMessage"] = error;

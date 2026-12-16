@@ -99,20 +99,24 @@ static NSData *VODTransform(NSData *data, NSURLRequest *request, TPKChannelConte
     if (responses.count != operations.count) { VODWarning(@"invalid response batch", responses.count); return data; }
     if (context && !TPKChannelContextIsCurrent(context)) { VODLog(@"stale context", 1); return data; }
     TPKEmoteCatalog *catalog = TPKEmoteCatalog.sharedCatalog;
+    TPKEmoteCatalogView *view = catalog.view;
     NSMutableDictionary *resolved = [NSMutableDictionary dictionary];
-    NSMutableSet *channels = [NSMutableSet set];
-    for (NSNumber *provider in catalog.providerPriority) {
-        TPKEmoteProviderSnapshot *snapshot = [catalog snapshotForProvider:provider.integerValue];
-        BOOL channel = context.mediaKind == TPKChannelMediaKindReplay &&
-            [snapshot.channelID isEqualToString:[NSString stringWithFormat:@"%u", context.channelID]];
-        if (channel) [channels addObject:provider];
+    NSString *channelID = context.mediaKind == TPKChannelMediaKindReplay
+        ? [NSString stringWithFormat:@"%u", context.channelID] : nil;
+    BOOL channelMatches = channelID.length && [view.activeChannelID isEqualToString:channelID];
+    NSUInteger eligibleProviders = 0;
+    if (channelMatches) {
+        for (NSNumber *provider in catalog.providerPriority) {
+            if ([view hasLoadedScope:TPKEmoteScopeChannel provider:provider.integerValue channel:channelID])
+                eligibleProviders++;
+        }
     }
     NSInteger resolution = TPKChatAppearanceConfig.sharedConfig.emoteImageResolution;
     NSString *(^resolve)(NSString *) = ^NSString *(NSString *word) {
         id cached = resolved[word];
         if (cached) return cached == NSNull.null ? nil : cached;
-        TPKEmoteDescriptor *emote = [catalog resolveEmoteNamed:word];
-        if (emote.sectionKind != TPKEmoteSectionKindGlobal && ![channels containsObject:@(emote.provider)]) emote = nil;
+        TPKEmoteDescriptor *emote = [view resolveEmoteNamed:word];
+        if (emote.scope != TPKEmoteScopeGlobal && !channelMatches) emote = nil;
         NSURL *url = [emote imageURLForResolution:resolution];
         NSString *identifier = url && url.absoluteString.length <= 1024 ? TPKChatEmoteIdentifier(url, emote.nativeSize) : nil;
         if (resolved.count < 4096) resolved[word] = identifier ?: (id)NSNull.null;
@@ -146,10 +150,10 @@ static NSData *VODTransform(NSData *data, NSURLRequest *request, TPKChannelConte
     if (context && !TPKChannelContextIsCurrent(context)) return data;
     VODLog(@"comments", comments);
     VODLog(@"fragments", fragmentCount);
-    VODLog(@"eligible channel providers", channels.count);
+    VODLog(@"eligible channel providers", eligibleProviders);
     VODLog(@"enriched", changed);
     if (changed && TPKManager.sharedManager.logsEnabled && TPKManager.sharedManager.logChat)
-        [TPKManager.sharedManager log:@"[Chat] 🧪 VOD emotes: response enriched (channel scope=%@)", channels.count ? @"yes" : @"no"];
+        [TPKManager.sharedManager log:@"[Chat] 🧪 VOD emotes: response enriched (channel scope=%@)", channelMatches ? @"yes" : @"no"];
     return changed ? ([NSJSONSerialization dataWithJSONObject:json options:0 error:nil] ?: data) : data;
 }
 

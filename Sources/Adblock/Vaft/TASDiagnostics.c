@@ -2,6 +2,7 @@
 #import <UIKit/UIKit.h>
 #import <CoreMedia/CoreMedia.h>
 #import "Adblock/tpK-adblock-settings.h"
+#import "Localization/tpK-localization-manager.h"
 #import "System/tpK-system-player-controls.h"
 #include <inttypes.h>
 #include <math.h>
@@ -54,6 +55,7 @@ static Class g_log_class;
 static IMP g_log_super_view_did_load;
 static IMP g_log_super_view_will_appear;
 static char g_log_text_view_key;
+static char g_log_tint_key;
 static void TPKVAFTInstallURLTaskObservers(void);
 
 static id msg0(id object, const char *selector) {
@@ -298,24 +300,13 @@ static void clear_diagnostic_log(void) {
     tas_diag_log("LOG_CLEARED", "The on-disk diagnostic log was cleared");
 }
 
-static id make_bar_button(const char *title, id target, const char *action) {
-    id item = msg0((id)objc_getClass("UIBarButtonItem"), "alloc");
-    return ((id (*)(id, SEL, id, NSInteger, id, SEL))objc_msgSend)(
-        item, sel_registerName("initWithTitle:style:target:action:"),
-        nsstr(title), (NSInteger)0, target, sel_registerName(action));
-}
-
-static void show_notice(id controller, const char *title, const char *message) {
-    id alert = ((id (*)(id, SEL, id, id, NSInteger))objc_msgSend)(
-        (id)objc_getClass("UIAlertController"),
-        sel_registerName("alertControllerWithTitle:message:preferredStyle:"),
-        nsstr(title), nsstr(message), (NSInteger)1);
-    id action = ((id (*)(id, SEL, id, NSInteger, id))objc_msgSend)(
-        (id)objc_getClass("UIAlertAction"), sel_registerName("actionWithTitle:style:handler:"),
-        nsstr("OK"), (NSInteger)0, nil);
-    vmsg1(alert, "addAction:", action);
-    ((void (*)(id, SEL, id, BOOL, id))objc_msgSend)(
-        controller, sel_registerName("presentViewController:animated:completion:"), alert, YES, nil);
+static void show_notice(UIViewController *controller, NSString *titleKey, NSString *messageKey) {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:L(titleKey) message:L(messageKey)
+        preferredStyle:UIAlertControllerStyleAlert];
+    UIColor *tint = objc_getAssociatedObject(controller, &g_log_tint_key);
+    if (tint) alert.view.tintColor = tint;
+    [alert addAction:[UIAlertAction actionWithTitle:L(@"common_ok") style:UIAlertActionStyleDefault handler:nil]];
+    [controller presentViewController:alert animated:YES completion:nil];
 }
 
 static void update_log_text(id self) {
@@ -331,14 +322,23 @@ static void log_copy(id self, SEL command) {
     id report = diagnostic_report_create();
     vmsg1(msg0((id)objc_getClass("UIPasteboard"), "generalPasteboard"), "setString:", report);
     objc_release(report);
-    show_notice(self, "Copied", "The diagnostic report was copied to the clipboard.");
+    show_notice(self, @"vaft_diag_copied_title", @"vaft_diag_copied_msg");
+}
+
+static void log_clear(id self, SEL command) {
+    (void)command;
+    clear_diagnostic_log();
+    update_log_text(self);
+    show_notice(self, @"vaft_diag_cleared_title", @"vaft_diag_cleared_msg");
 }
 
 static void log_view_did_load(id self, SEL command) {
     if (g_log_super_view_did_load) {
         ((void (*)(id, SEL))g_log_super_view_did_load)(self, command);
     }
-    vmsg1(self, "setTitle:", nsstr("Diagnostic Report"));
+    UIViewController *controller = self;
+    UIColor *tint = objc_getAssociatedObject(controller, &g_log_tint_key);
+    controller.title = L(@"vaft_report_title");
     id parent = msg0(self, "view");
     TASRect bounds = ((TASRect (*)(id, SEL))objc_msgSend)(parent, sel_registerName("bounds"));
     id text_view = msg0((id)objc_getClass("UITextView"), "alloc");
@@ -358,9 +358,15 @@ static void log_view_did_load(id self, SEL command) {
     objc_setAssociatedObject(self, &g_log_text_view_key, text_view, 1);
     objc_release(text_view);
 
-    id copy = make_bar_button("Copy", self, "tas_copyDiagnosticReport");
-    vmsg1(msg0(self, "navigationItem"), "setRightBarButtonItem:", copy);
-    objc_release(copy);
+    UIBarButtonItem *copy = [[UIBarButtonItem alloc] initWithTitle:L(@"vaft_report_copy")
+        style:UIBarButtonItemStylePlain target:self action:sel_registerName("tas_copyDiagnosticReport")];
+    copy.tintColor = tint;
+    UIBarButtonItem *clear = [[UIBarButtonItem alloc] initWithTitle:L(@"vaft_report_clear")
+        style:UIBarButtonItemStylePlain target:self action:sel_registerName("tas_clearDiagnosticLog")];
+    clear.tintColor = UIColor.systemRedColor;
+    controller.navigationItem.rightBarButtonItems = @[copy, clear];
+    [copy release];
+    [clear release];
     update_log_text(self);
 }
 
@@ -385,6 +391,7 @@ static bool register_log_class(void) {
         class_addMethod(g_log_class, sel_registerName("viewDidLoad"), (IMP)log_view_did_load, "v@:");
         class_addMethod(g_log_class, sel_registerName("viewWillAppear:"), (IMP)log_view_will_appear, "v@:B");
         class_addMethod(g_log_class, sel_registerName("tas_copyDiagnosticReport"), (IMP)log_copy, "v@:");
+        class_addMethod(g_log_class, sel_registerName("tas_clearDiagnosticLog"), (IMP)log_clear, "v@:");
         objc_registerClassPair(g_log_class);
     }
     return true;
@@ -410,22 +417,12 @@ void tas_diagnostics_set_logging_enabled(bool enabled) {
     }
 }
 
-id tas_create_diagnostic_log_viewer(void) {
+id tas_create_diagnostic_log_viewer_with_tint(id tint) {
     if (!register_log_class()) return nil;
     // Retourner un objet non possédé aux appelants ARC.
     id controller = msg0((id)g_log_class, "new");
+    if (tint) objc_setAssociatedObject(controller, &g_log_tint_key, tint, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return msg0(controller, "autorelease");
-}
-
-void tas_copy_diagnostic_report_to_clipboard(void) {
-    id report = diagnostic_report_create();
-    vmsg1(msg0((id)objc_getClass("UIPasteboard"), "generalPasteboard"),
-          "setString:", report);
-    objc_release(report);
-}
-
-void tas_perform_clear_diagnostic_log(void) {
-    clear_diagnostic_log();
 }
 
 static uint64_t hash_bytes(const char *text, size_t length) {

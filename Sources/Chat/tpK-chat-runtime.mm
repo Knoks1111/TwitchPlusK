@@ -5,6 +5,8 @@
 #import "Chat/DeletedMessages/tpK-native-deleted-messages.h"
 #import "Settings/tpK-chat-appearance-config.h"
 #import "Localization/tpK-localization-manager.h"
+#import "Picker/tpK-native-emote-picker.h"
+#import "Emote/tpK-emote-catalog.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <objc/runtime.h>
 #import <dlfcn.h>
@@ -103,8 +105,69 @@ static void Start(id self, SEL selector) {
     Enqueue(self, [weakObject](jsi::Runtime &runtime) {
         id object = weakObject;
         if (!object || ![objc_getAssociatedObject(object, &approvedKey) boolValue]) return;
+        runtime.global().setProperty(runtime, "__TPKReadPickerSettings", jsi::Function::createFromHostFunction(runtime,
+            jsi::PropNameID::forAscii(runtime, "__TPKReadPickerSettings"), 0,
+            [](jsi::Runtime &js, const jsi::Value &, const jsi::Value *, size_t) -> jsi::Value {
+                if (!TPKNativePickerEnabled()) return jsi::Value::null();
+                NSArray<NSNumber *> *priority = TPKEmoteCatalog.sharedCatalog.providerPriority;
+                jsi::Array providers(js, priority.count);
+                for (NSUInteger i = 0; i < priority.count; i++) {
+                    jsi::Object provider(js);
+                    provider.setProperty(js, "id", priority[i].intValue);
+                    provider.setProperty(js, "name", jsi::String::createFromUtf8(js, TPKEmoteProviderName((TPKEmoteProviderID)priority[i].integerValue).UTF8String));
+                    providers.setValueAtIndex(js, i, std::move(provider));
+                }
+                jsi::Object settings(js);
+                settings.setProperty(js, "providers", std::move(providers));
+                if (TPKEmoteProviderSettings.moveNativeRecents)
+                    settings.setProperty(js, "recentsTitle", jsi::String::createFromUtf8(js, L(@"native_picker_recents").UTF8String));
+                if (TPKEmoteProviderSettings.mixedPickerEnabled)
+                    settings.setProperty(js, "mixedTitle", jsi::String::createFromUtf8(js, L(@"native_picker_third_party").UTF8String));
+                settings.setProperty(js, "favoritesTitle", jsi::String::createFromUtf8(js, L(@"picker_opening_favorites").UTF8String));
+                settings.setProperty(js, "recentTitle", jsi::String::createFromUtf8(js, L(@"native_picker_recents").UTF8String));
+                settings.setProperty(js, "searchTitle", jsi::String::createFromUtf8(js, L(@"native_picker_search").UTF8String));
+                settings.setProperty(js, "noResults", jsi::String::createFromUtf8(js, L(@"native_picker_no_results").UTF8String));
+                settings.setProperty(js, "addFavorite", jsi::String::createFromUtf8(js, L(@"emote_card_favorite_add").UTF8String));
+                settings.setProperty(js, "removeFavorite", jsi::String::createFromUtf8(js, L(@"emote_card_favorite_remove").UTF8String));
+                return settings;
+            }));
+        runtime.global().setProperty(runtime, "__TPKPickerCatalog", jsi::Function::createFromHostFunction(runtime,
+            jsi::PropNameID::forAscii(runtime, "__TPKPickerCatalog"), 3,
+            [](jsi::Runtime &js, const jsi::Value &, const jsi::Value *args, size_t count) -> jsi::Value {
+                if (count != 3 || !args[0].isObject() || !args[0].getObject(js).isArray(js) ||
+                    !args[1].isString() || !args[2].isString()) return jsi::Array(js, 0);
+                auto input = args[0].getObject(js).getArray(js);
+                NSMutableArray *ids = [NSMutableArray arrayWithCapacity:input.size(js)];
+                for (size_t i = 0; i < input.size(js); i++) {
+                    auto idValue = input.getValueAtIndex(js, i);
+                    if (idValue.isString()) [ids addObject:@(idValue.getString(js).utf8(js).c_str())];
+                }
+                NSArray *result = TPKNativePickerCatalogAction(ids, @(args[1].getString(js).utf8(js).c_str()),
+                    @(args[2].getString(js).utf8(js).c_str()));
+                jsi::Array output(js, result.count);
+                for (NSUInteger i = 0; i < result.count; i++)
+                    output.setValueAtIndex(js, i, jsi::String::createFromUtf8(js, [result[i] UTF8String]));
+                return output;
+            }));
+        runtime.global().setProperty(runtime, "__TPKPickerPrompt", jsi::Function::createFromHostFunction(runtime,
+            jsi::PropNameID::forAscii(runtime, "__TPKPickerPrompt"), 2,
+            [weakObject](jsi::Runtime &js, const jsi::Value &, const jsi::Value *args, size_t count) -> jsi::Value {
+                if (count != 2 || !args[0].isString() || !args[1].isNumber()) return jsi::Value::undefined();
+                double ticket = args[1].getNumber();
+                TPKNativePickerPrompt(@(args[0].getString(js).utf8(js).c_str()), ^(NSString *query) {
+                    id owner = weakObject;
+                    if (!owner) return;
+                    Enqueue(owner, [query, ticket](jsi::Runtime &target) {
+                        auto callback = target.global().getProperty(target, "__TPKPickerSearchReply");
+                        if (callback.isObject() && callback.getObject(target).isFunction(target))
+                            callback.getObject(target).getFunction(target).call(target, ticket,
+                                jsi::String::createFromUtf8(target, query.UTF8String));
+                    });
+                });
+                return jsi::Value::undefined();
+            }));
+        Evaluate(runtime, TPKNativePickerSectionsScript());
         NativeInstallLog(TPKChatEmoteSizeInstall(runtime), @"emote-size adapter ready", @"unsupported emote-size export");
-        NativeInstallLog(TPKChatEmoteCardInstall(runtime), @"emote-card adapter ready", @"unsupported emote-card export");
         NativeInstallLog(TPKChatLocalEmotesInstall(runtime), @"local emotes adapter ready", @"unsupported local emotes export");
         NativeInstallLog(TPKNativeFirstChatterInstall(runtime), @"first-chatter adapter ready (native flag)", @"unsupported first-chatter export");
         NativeInstallLog(TPKNativeDeletedMessagesInstall(runtime), @"deleted-message adapter ready", @"unsupported deleted-message exports");

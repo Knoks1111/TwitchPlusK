@@ -32,8 +32,6 @@ This file keeps the cumulative release history of TwitchPlusK, with the newest r
 
 - The stream is no longer covered by the keyboard when the chat is open in landscape on iPhone and iPad. [@Eiteatea9](https://github.com/Eiteatea9).
 
-- Added a blocker that hides Twitch's update prompt. [@Eiteatea9](https://github.com/Eiteatea9).
-
 - Added emote suggestions while typing in chat, with Off, `:` and always modes in Settings → Appearance → Emotes, off by default. Suggestions stay open after inserting an emote for quick consecutive inserts and adapt to OLED Mode. [@Eiteatea9](https://github.com/Eiteatea9).
 
 ### Changed

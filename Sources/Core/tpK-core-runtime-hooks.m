@@ -7,20 +7,24 @@
 #import "Adblock/tpK-adblock-settings.h"
 #import "Chat/Emote/tpK-chat-emotes.h"
 #import "Chat/Emote/UIKit/VOD/tpK-chat-vod-emotes.h"
+#import "Chat/Appearance/tpK-7tv-cosmetics.h"
 #import "Chat/tpK-chat-runtime.h"
 #import "Core/tpK-channel-resolver.h"
 #import "Core/tpK-core-manager.h"
 #import "Emote/tpK-emote-catalog.h"
 #import "Emote/tpK-emote-image-transport.h"
+#import "Picker/tpK-emote-autocomplete.h"
 #import "Picker/tpK-native-emote-picker.h"
 #import "Settings/tpK-hook-diagnostics.h"
 #import "Settings/tpK-settings-controller.h"
 #import "Settings/tpK-tap-logger.h"
 #import "System/tpK-system-autoclaim.h"
 #import "System/tpK-system-chat-highlights.h"
+#import "System/tpK-system-default-quality.h"
 #import "System/tpK-system-home-features.h"
 #import "System/tpK-system-player-controls.h"
 #import "System/tpK-system-player-gestures.h"
+#import "System/tpK-system-screen-layout.h"
 #import "System/tpK-system-tab-and-launch.h"
 #import "System/tpK-system-update-checker.h"
 #import "UI/tpK-oled-mode.h"
@@ -186,6 +190,7 @@ static TPKTaskCompletion GraphQLCompletion(NSURLRequest *request, TPKTaskComplet
             if (data) data = TPKAdblockTransformResponseData(data, request);
             if (success && picker) data = TPKNativePickerTransform(data, request, context);
             if (success) data = TPKVODEmotesTransform(data, request);
+            if (success) data = TPKSevenTVCosmeticsTransformGQL(data, request);
         }
         completion(data, response, error);
     };
@@ -479,7 +484,7 @@ typedef void (^TPKWebSocketCompletion)(NSURLSessionWebSocketMessage *, NSError *
             return;
         }
         if (text) TPKAutoClaimObserveFrame(text);
-        completion(TPKChatEmotesReceiveLegacy(self, message), nil);
+        completion(TPKSevenTVCosmeticsChatReceive(TPKChatEmotesReceiveLegacy(self, message)), nil);
     }];
 }
 
@@ -494,7 +499,7 @@ typedef void (^TPKWebSocketCompletion)(NSURLSessionWebSocketMessage *, NSError *
         [self tpk_rnChatWebSocket:socket didReceiveMessage:replacement];
         return;
     }
-    [self tpk_rnChatWebSocket:socket didReceiveMessage:TPKChatEmotesReceive(socket, payload)];
+    [self tpk_rnChatWebSocket:socket didReceiveMessage:TPKSevenTVCosmeticsChatReceive(TPKChatEmotesReceive(socket, payload))];
     if (text.length) TPKAutoClaimObserveFrame(text);
 }
 
@@ -584,8 +589,12 @@ static void TwitchTPKInit(void) {
     TPKChannelResolverSetup();
     tpk_playerGesturesSetup();
     TPKOLEDModeSetup();
+    TPKScreenLayoutSetup();
+    TPKDefaultQualitySetup();
+    TPKSevenTVCosmeticsSetup();
     TPKChatRuntimeSetup();
     TPKEmoteImageTransportSetup();
+    TPKEmoteAutocompleteSetup();
     TPKAdblockInstallRuntimeHooks();
     TPKChatHighlightsSetup();
     tpk_swizzle_orientation_lock();

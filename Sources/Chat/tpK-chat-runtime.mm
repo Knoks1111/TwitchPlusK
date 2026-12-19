@@ -3,6 +3,8 @@
 #import "Core/tpK-core-manager.h"
 #import "Chat/FirstChatter/tpK-native-first-chatter.h"
 #import "Chat/DeletedMessages/tpK-native-deleted-messages.h"
+#import "Chat/Appearance/tpK-7tv-cosmetics.h"
+#import "Chat/Appearance/tpK-7tv-paint-names.h"
 #import "Settings/tpK-chat-appearance-config.h"
 #import "Localization/tpK-localization-manager.h"
 #import "Picker/tpK-native-emote-picker.h"
@@ -90,12 +92,12 @@ static BOOL Approved(id source) {
         [version[@"patch"] integerValue] != 1) return NO;
     if (![source respondsToSelector:@selector(data)]) return NO;
     NSData *data = [source valueForKey:@"data"];
-    if (![data isKindOfClass:NSData.class] || data.length != 31828756) return NO;
+    if (![data isKindOfClass:NSData.class] || data.length != 34649932) return NO;
     unsigned char digest[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
     NSMutableString *hash = [NSMutableString string];
     for (unsigned char byte : digest) [hash appendFormat:@"%02x", byte];
-    return [hash isEqualToString:@"4a14abd50fd05110cd5a42d75cd966586b3a87d4d48b0983b9360659806f4b69"];
+    return [hash isEqualToString:@"c99ea2d76d2ffd1699c551dc67f735a076416bdbac3625b2df995f047aade4f9"];
 }
 
 static void Start(id self, SEL selector) {
@@ -171,6 +173,8 @@ static void Start(id self, SEL selector) {
         NativeInstallLog(TPKChatLocalEmotesInstall(runtime), @"local emotes adapter ready", @"unsupported local emotes export");
         NativeInstallLog(TPKNativeFirstChatterInstall(runtime), @"first-chatter adapter ready (native flag)", @"unsupported first-chatter export");
         NativeInstallLog(TPKNativeDeletedMessagesInstall(runtime), @"deleted-message adapter ready", @"unsupported deleted-message exports");
+        if (TPKSevenTVCosmeticsPaintStyle() != TPKSevenTVPaintStyleOff)
+            NativeInstallLog(TPKSevenTVPaintNamesInstall(runtime), @"7TV paint adapter ready", @"unsupported 7TV paint export");
     });
 }
 
@@ -204,7 +208,8 @@ void TPKChatRuntimeSetup(void) {
         originalStart = (void (*)(id, SEL))method_setImplementation(start, (IMP)Start);
         originalLoad = (void (*)(id, SEL, id))method_setImplementation(load, (IMP)Load);
         originalInvalidate = (void (*)(id, SEL))method_setImplementation(invalidate, (IMP)Invalidate);
-        for (NSNotificationName name in @[TPKChatAppearanceConfigDidChangeNotification, TPKLanguageDidChangeNotification])
+        for (NSNotificationName name in @[TPKChatAppearanceConfigDidChangeNotification, TPKLanguageDidChangeNotification,
+                                          TPKSevenTVCosmeticsDidChangeNotification])
             [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
                 usingBlock:^(NSNotification *notification) {
                     if (refreshPending) return;
@@ -218,6 +223,14 @@ void TPKChatRuntimeSetup(void) {
                             Evaluate(runtime, "!!(globalThis.__TPKEmoteSize && __TPKEmoteSize.refresh())");
                             Evaluate(runtime, "!!(globalThis.__TPKNativeFirstChatter && __TPKNativeFirstChatter.refresh())");
                             Evaluate(runtime, "!!(globalThis.__TPKNativeDeleted && __TPKNativeDeleted.refresh())");
+                            if (TPKSevenTVCosmeticsPaintStyle() != TPKSevenTVPaintStyleOff) {
+                                if (Evaluate(runtime, "!!(globalThis.__TPKPaintNames && __TPKPaintNames.setEnabled(true))"))
+                                    Evaluate(runtime, "!!(globalThis.__TPKPaintNames && __TPKPaintNames.refresh())");
+                                else
+                                    NativeInstallLog(TPKSevenTVPaintNamesInstall(runtime), @"7TV paint adapter ready", @"unsupported 7TV paint export");
+                            } else {
+                                Evaluate(runtime, "!!(globalThis.__TPKPaintNames && __TPKPaintNames.setEnabled(false))");
+                            }
                         });
                     });
                 }];

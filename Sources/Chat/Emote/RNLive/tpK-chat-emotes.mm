@@ -205,7 +205,7 @@ id TPKChatEmotesReceive(id socket, id message) {
 
 static const char *localEmotesAdapter = R"TPKOWN(
 (function (enrich) {
-  const prototype = __r(3682).TMICommands?.prototype;
+  const prototype = __r(3866).TMICommands?.prototype;
   const original = prototype?.raiseChatOrAction;
   if (typeof original !== 'function') return false;
   if (original.tpkLocalEmotes) return true;

@@ -131,7 +131,7 @@ static vm_prot_t SlotAccess(uintptr_t *slot) {
 }
 
 static const struct mach_header_64 *ApprovedImage(void) {
-    static const uint8_t uuid[16] = {0x7c,0xe7,0x68,0x17,0xf5,0xbe,0x3f,0x24,0x8d,0xf0,0xf2,0x77,0xba,0xfe,0x0c,0x1f};
+    static const uint8_t uuid[16] = {0x7d,0xa4,0x7a,0xbd,0x41,0x58,0x33,0xe9,0x80,0x19,0xd7,0x22,0xbe,0x8d,0x80,0xaf};
     for (uint32_t image = 0; image < _dyld_image_count(); ++image) {
         const struct mach_header_64 *header = (const void *)_dyld_get_image_header(image);
         if (header->magic != MH_MAGIC_64 || header->cputype != CPU_TYPE_ARM64 || header->sizeofcmds > 65536) continue;
@@ -152,11 +152,11 @@ void TPKChatUIKitEmoteSizeSetup(void) {
     dispatch_once(&once, ^{
         const struct mach_header_64 *image = ApprovedImage();
         if (!image) { SizeWarning(@"unsupported binary"); return; }
-        static const uint8_t constructorDigest[CC_SHA256_DIGEST_LENGTH] = {0x31,0x68,0xcc,0x86,0x94,0xd1,0x24,0x1b,0xeb,0x22,0xc3,0xf2,0xdf,0xf4,0x13,0x08,0x41,0xf7,0x36,0x9a,0x31,0x38,0xbb,0x07,0xc4,0x0d,0x80,0xf3,0x8f,0xbd,0x47,0x46};
+        static const uint8_t constructorDigest[CC_SHA256_DIGEST_LENGTH] = {0x51,0x1c,0x79,0xb1,0x14,0x5f,0x09,0x82,0x60,0x2e,0xc6,0x8f,0x85,0xa2,0x71,0x6a,0x45,0xcd,0xf5,0xcf,0x8c,0x24,0x76,0xa4,0x53,0x2a,0xd5,0xb8,0x16,0x22,0x6a,0x55};
         uint8_t digest[CC_SHA256_DIGEST_LENGTH];
-        CC_SHA256((const uint8_t *)image + 0x40c2f24, 0x224, digest);
+        CC_SHA256((const uint8_t *)image + 0x4001f40, 0x224, digest);
         if (memcmp(digest, constructorDigest, sizeof(digest))) { SizeWarning(@"constructor ABI mismatch"); return; }
-        uintptr_t expected[] = {(uintptr_t)image + 0x40c0a84, (uintptr_t)image + 0x1dc19b0};
+        uintptr_t expected[] = {(uintptr_t)image + 0x3fffaa0, (uintptr_t)image + 0x1cf29e4};
         uintptr_t replacements[] = {(uintptr_t)EmoteSize, (uintptr_t)ChatEmoteSize};
         static const uint32_t prologue[][4] = {
             {0xd10203ff,0x6d032beb,0x6d0423e9,0xa90557f6},
@@ -164,10 +164,10 @@ void TPKChatUIKitEmoteSizeSetup(void) {
         };
         for (NSUInteger i = 0; i < 2; ++i)
             if (memcmp((const void *)expected[i], prologue[i], sizeof(prologue[i]))) { SizeWarning(@"code mismatch"); return; }
-        static const uint32_t placeholderCode[] = {0xaa1703e0,0x4ea81d02,0x4ea91d23,0x9450e34e};
-        static const uint32_t cheerCode[] = {0x1e679002,0x1e679003,0xaa1803e0,0x9450e823};
-        if (memcmp((const uint8_t *)image + 0x40c2ffc, placeholderCode, sizeof(placeholderCode)) ||
-            memcmp((const uint8_t *)image + 0x40c1ca8, cheerCode, sizeof(cheerCode))) {
+        static const uint32_t placeholderCode[] = {0xaa1703e0,0x4ea81d02,0x4ea91d23,0x94521d1f};
+        static const uint32_t cheerCode[] = {0x1e679002,0x1e679003,0xaa1803e0,0x945221f4};
+        if (memcmp((const uint8_t *)image + 0x4002018, placeholderCode, sizeof(placeholderCode)) ||
+            memcmp((const uint8_t *)image + 0x4000cc4, cheerCode, sizeof(cheerCode))) {
             SizeWarning(@"placeholder code mismatch"); return;
         }
         Method boundsMethod = class_getInstanceMethod(NSTextAttachment.class, @selector(setBounds:));
@@ -199,8 +199,8 @@ void TPKChatUIKitEmoteSizeSetup(void) {
             }
         }
         // Only native emote/Cheer constructors may resize text placeholders.
-        placeholderCallers[0] = (uintptr_t)image + 0x40c300c;
-        placeholderCallers[1] = (uintptr_t)image + 0x40c1cb8;
+        placeholderCallers[0] = (uintptr_t)image + 0x4002028;
+        placeholderCallers[1] = (uintptr_t)image + 0x4000cd4;
         originalSetBounds = (void *)method_getImplementation(boundsMethod);
         method_setImplementation(boundsMethod, (IMP)SetPlaceholderBounds);
         SizeLog(@"adapter ready");

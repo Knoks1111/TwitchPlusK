@@ -4,7 +4,7 @@ const char *TPKNativePickerSectionsScript(void) {
     // Twitch 32.3 prepends recents inside EmotePickerTray.
     return R"TPKPICKER(
 (function () {
-  const module = __r(4249), React = __r(74);
+  const module = __r(4420), React = __r(74);
   const Tray = module?.EmotePickerTray;
   if (typeof Tray !== 'function' || typeof React?.createElement !== 'function') return false;
   if (Tray.tpkOrganizesPickerSets) return true;
@@ -99,9 +99,13 @@ const char *TPKNativePickerSectionsScript(void) {
       const boundary = tile?.props?.children;
       const children = boundary?.props?.children;
       const image = children?.[0];
-      if (tile?.props?.testID !== 'emote-tile-' + props.emote.id || image?.props?.resizeMode !== 'contain') return tile;
+      const direct = image?.props?.resizeMode === 'contain';
+      const art = image?.props?.artStyle != null && image?.props?.emoteId === props.emote.id;
+      if (tile?.props?.testID !== 'emote-tile-' + props.emote.id || (!direct && !art)) return tile;
       const width = spans.get(props.emote);
-      const resized = React.cloneElement(image, {style: [image.props.style, {width: width - 12}]});
+      const resized = direct
+        ? React.cloneElement(image, {style: [image.props.style, {width: width - 12}]})
+        : React.cloneElement(image, {artStyle: [image.props.artStyle, {width: width - 12}]});
       return React.cloneElement(tile, {style: [tile.props.style, {width}]},
         React.cloneElement(boundary, {style: [boundary.props.style, {width}]}, resized, ...children.slice(1)));
     }));

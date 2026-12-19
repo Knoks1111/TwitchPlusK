@@ -34,7 +34,8 @@ static NSUserDefaults *TPKProviderDefaults(void) {
 }
 
 + (BOOL)mixedPickerEnabled {
-    return [TPKProviderDefaults() boolForKey:kTPKMixedPickerEnabled];
+    NSUserDefaults *defaults = TPKProviderDefaults();
+    return [defaults objectForKey:kTPKMixedPickerEnabled] ? [defaults boolForKey:kTPKMixedPickerEnabled] : YES;
 }
 
 + (void)setMixedPickerEnabled:(BOOL)enabled {
@@ -230,7 +231,7 @@ static void InstallPickerComposerSizing(void) {
         NSBundle *bundle = NSBundle.mainBundle;
         NSString *build = [bundle objectForInfoDictionaryKey:@"TPKOriginalTwitchBuild"] ?:
             [bundle objectForInfoDictionaryKey:@"CFBundleVersion"];
-        if (![build isEqualToString:@"263300305312515369"]) return;
+        if (![build isEqualToString:@"263450423512954076"]) return;
         Class cls = NSClassFromString(@"_TtC21twitch_rn_emote_input21TwitchEmoteAttachment");
         if (!cls || class_getSuperclass(cls) != NSTextAttachment.class) return;
         SEL selector = @selector(attachmentBoundsForTextContainer:proposedLineFragment:glyphPosition:characterIndex:);
@@ -261,6 +262,12 @@ BOOL TPKNativePickerRequestMatches(NSURLRequest *request) {
     return [body rangeOfData:needle options:0 range:NSMakeRange(0, body.length)].location != NSNotFound;
 }
 
+static void PickerLogSkip(NSString *reason) {
+    TPKManager *manager = TPKManager.sharedManager;
+    if (manager.logsEnabled && manager.logChat)
+        [manager log:@"[Chat] Native picker skipped: %@", reason];
+}
+
 static NSDictionary *PickerObject(id object) {
     return [object isKindOfClass:NSDictionary.class] ? object : nil;
 }
@@ -286,8 +293,12 @@ static BOOL PickerMatchesChannel(NSString *channelID, TPKChannelContext *context
 }
 
 BOOL TPKNativePickerWaitsForCatalog(NSArray *operations, TPKChannelContext *context) {
-    if (operations.count != 1 || !TPKNativePickerEnabled()) return NO;
-    NSString *channelID = PickerChannelID(operations.firstObject);
+    if (!operations.count || !TPKNativePickerEnabled()) return NO;
+    NSString *channelID = nil;
+    for (id operation in operations) {
+        channelID = PickerChannelID(operation);
+        if (channelID) break;
+    }
     TPKChannelContext *current = TPKCurrentChannelContext();
     if (!channelID || (context && !TPKChannelContextIsCurrent(context))) return NO;
     if (!current) return YES;
@@ -309,6 +320,75 @@ BOOL TPKNativePickerWaitsForCatalog(NSArray *operations, TPKChannelContext *cont
         }
     }
     return NO;
+}
+
+@interface TPKPickerResponseWaiter : NSObject
+@property (nonatomic, strong) NSOperationQueue *queue;
+@property (nonatomic, copy) BOOL (^isReady)(void);
+@property (nonatomic, copy) void (^finish)(void);
+@property (nonatomic, strong) id catalogObserver;
+@property (nonatomic, strong) id channelObserver;
+@property (nonatomic, assign) BOOL finished;
+@end
+
+@implementation TPKPickerResponseWaiter
+
+- (void)start {
+    __weak TPKPickerResponseWaiter *weakSelf = self;
+    void (^changed)(NSNotification *) = ^(NSNotification *note) {
+        TPKPickerResponseWaiter *waiter = weakSelf;
+        if (!waiter) return;
+        if (waiter.isReady && !waiter.isReady()) return;
+        [waiter finishNow];
+    };
+    self.catalogObserver = [NSNotificationCenter.defaultCenter addObserverForName:TPKProviderCatalogDidUpdateNotification
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:changed];
+    self.channelObserver = [NSNotificationCenter.defaultCenter addObserverForName:TPKChannelResolverDidChangeNotification
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:changed];
+    TPKPickerResponseWaiter *keep = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+        if (!keep.finished) {
+            TPKManager *manager = TPKManager.sharedManager;
+            if (manager.logsEnabled && manager.logChat)
+                [manager log:@"[Chat] Native picker: catalog wait timed out"];
+        }
+        [keep finishNow];
+    });
+    if (!self.isReady || self.isReady()) [self finishNow];
+}
+
+- (void)finishNow {
+    BOOL run = NO;
+    @synchronized (self) {
+        if (!self.finished) {
+            self.finished = YES;
+            run = YES;
+        }
+    }
+    if (!run) return;
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    if (self.catalogObserver) [center removeObserver:self.catalogObserver];
+    if (self.channelObserver) [center removeObserver:self.channelObserver];
+    self.catalogObserver = nil;
+    self.channelObserver = nil;
+    void (^finish)(void) = self.finish;
+    self.finish = nil;
+    if (finish) [self.queue addOperationWithBlock:finish];
+}
+
+@end
+
+BOOL TPKNativePickerDeferCatalogWait(NSArray *operations, TPKChannelContext *context,
+                                     NSOperationQueue *queue, dispatch_block_t finish) {
+    if (!finish || !TPKNativePickerWaitsForCatalog(operations, context)) return NO;
+    TPKPickerResponseWaiter *waiter = [[TPKPickerResponseWaiter alloc] init];
+    waiter.queue = queue ?: NSOperationQueue.mainQueue;
+    waiter.isReady = ^BOOL{
+        return !TPKNativePickerWaitsForCatalog(operations, context);
+    };
+    waiter.finish = finish;
+    [waiter start];
+    return YES;
 }
 
 static NSDictionary *PickerEmote(TPKEmoteDescriptor *emote, NSString *setID, NSInteger resolution,
@@ -348,17 +428,35 @@ static NSDictionary *PickerSet(NSArray *emotes, NSString *setID, TPKEmoteProvide
 
 BOOL TPKNativePickerFill(NSMutableDictionary *result, id operation, TPKChannelContext *context) {
     if (!TPKNativePickerEnabled() ||
-        ([result[@"errors"] isKindOfClass:NSArray.class] && [result[@"errors"] count])) return NO;
+        ([result[@"errors"] isKindOfClass:NSArray.class] && [result[@"errors"] count])) {
+        PickerLogSkip(@"disabled or error response");
+        return NO;
+    }
     NSString *channelID = PickerChannelID(operation);
-    if (!channelID) return NO;
+    if (!channelID) {
+        PickerLogSkip(@"invalid operation");
+        return NO;
+    }
     TPKChannelContext *current = TPKCurrentChannelContext();
-    if ((context && context != current) || !PickerMatchesChannel(channelID, current)) return NO;
+    if ((context && context != current) || !PickerMatchesChannel(channelID, current)) {
+        PickerLogSkip(@"context mismatch");
+        return NO;
+    }
     NSDictionary *channel = PickerObject(PickerObject(result[@"data"])[@"channel"]);
-    if (![channel[@"id"] isEqual:channelID]) return NO;
+    if (![channel[@"id"] isEqual:channelID]) {
+        PickerLogSkip(@"channel mismatch");
+        return NO;
+    }
     id viewer = channel[@"self"];
-    if (![viewer isKindOfClass:NSMutableDictionary.class]) return NO;
+    if (![viewer isKindOfClass:NSMutableDictionary.class]) {
+        PickerLogSkip(@"unexpected viewer");
+        return NO;
+    }
     id original = viewer[@"availableEmoteSets"];
-    if (![original isKindOfClass:NSArray.class]) return NO;
+    if (![original isKindOfClass:NSArray.class]) {
+        PickerLogSkip(@"unexpected emote sets");
+        return NO;
+    }
 
     NSString *emoteTypename = nil;
     NSDictionary *setSample = nil, *ownerSample = nil;
@@ -380,38 +478,43 @@ BOOL TPKNativePickerFill(NSMutableDictionary *result, id operation, TPKChannelCo
     }
 
     TPKEmoteCatalog *catalog = TPKEmoteCatalog.sharedCatalog;
-    TPKEmoteCatalogView *view = catalog.view;
-    NSUInteger revision = view.revision;
-    BOOL channelMatches = [view.activeChannelID isEqualToString:channelID];
     NSInteger resolution = TPKChatAppearanceConfig.sharedConfig.emoteImageResolution;
     NSMutableDictionary<NSNumber *, NSMutableArray *> *channelItems = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSNumber *, NSMutableArray *> *globalItems = [NSMutableDictionary dictionary];
-    for (NSNumber *number in catalog.providerPriority) {
-        channelItems[number] = [NSMutableArray array];
-        globalItems[number] = [NSMutableArray array];
-    }
-
-    // Deduplicate Channel emotes across all providers before Global emotes so
-    // resolution matches chat priority (Channel > Global, then 7TV > BTTV > FFZ).
-    for (NSNumber *scopeNumber in @[@(TPKEmoteScopeChannel), @(TPKEmoteScopeGlobal)]) {
-        TPKEmoteScope scope = (TPKEmoteScope)scopeNumber.integerValue;
-        BOOL global = scope == TPKEmoteScopeGlobal;
-        if (!global && !channelMatches) continue;
+    for (NSUInteger attempt = 0; attempt < 4; attempt++) {
+        TPKEmoteCatalogView *view = catalog.view;
+        NSUInteger revision = view.revision;
+        BOOL channelMatches = [view.activeChannelID isEqualToString:channelID];
+        [channelItems removeAllObjects];
+        [globalItems removeAllObjects];
         for (NSNumber *number in catalog.providerPriority) {
-            TPKEmoteProviderID provider = (TPKEmoteProviderID)number.integerValue;
-            NSString *setID = [NSString stringWithFormat:@"%@%@-%ld-%@",
-                kNativePickerSetPrefix, channelID, (long)provider, global ? @"g" : @"c"];
-            NSMutableArray *bucket = global ? globalItems[number] : channelItems[number];
-            for (TPKEmoteDescriptor *emote in [view allEmotesForProvider:provider]) {
-                if (emote.scope != scope || !emote.name.length || [claimed containsObject:emote.name]) continue;
-                [claimed addObject:emote.name];
-                [claimed addObjectsFromArray:emote.aliases];
-                NSDictionary *item = PickerEmote(emote, setID, resolution, emoteTypename);
-                if (item) [bucket addObject:item];
+            channelItems[number] = [NSMutableArray array];
+            globalItems[number] = [NSMutableArray array];
+        }
+        NSMutableSet<NSString *> *taken = [claimed mutableCopy];
+
+        // Deduplicate Channel emotes across all providers before Global emotes so
+        // resolution matches chat priority (Channel > Global, then 7TV > BTTV > FFZ).
+        for (NSNumber *scopeNumber in @[@(TPKEmoteScopeChannel), @(TPKEmoteScopeGlobal)]) {
+            TPKEmoteScope scope = (TPKEmoteScope)scopeNumber.integerValue;
+            BOOL global = scope == TPKEmoteScopeGlobal;
+            if (!global && !channelMatches) continue;
+            for (NSNumber *number in catalog.providerPriority) {
+                TPKEmoteProviderID provider = (TPKEmoteProviderID)number.integerValue;
+                NSString *setID = [NSString stringWithFormat:@"%@%@-%ld-%@",
+                    kNativePickerSetPrefix, channelID, (long)provider, global ? @"g" : @"c"];
+                NSMutableArray *bucket = global ? globalItems[number] : channelItems[number];
+                for (TPKEmoteDescriptor *emote in [view allEmotesForProvider:provider]) {
+                    if (emote.scope != scope || !emote.name.length || [taken containsObject:emote.name]) continue;
+                    [taken addObject:emote.name];
+                    [taken addObjectsFromArray:emote.aliases];
+                    NSDictionary *item = PickerEmote(emote, setID, resolution, emoteTypename);
+                    if (item) [bucket addObject:item];
+                }
             }
         }
+        if (catalog.catalogRevision == revision) break;
     }
-    if (catalog.catalogRevision != revision) return NO;
 
     NSMutableArray *sets = [original mutableCopy];
     NSUInteger inserted = 0;
@@ -425,7 +528,14 @@ BOOL TPKNativePickerFill(NSMutableDictionary *result, id operation, TPKChannelCo
         if (gItems.count) [sets addObject:PickerSet(gItems, globalSet, provider, YES, setSample, ownerSample)];
         inserted += cItems.count + gItems.count;
     }
-    if (!inserted || !TPKChannelContextIsCurrent(current) || !TPKNativePickerEnabled()) return NO;
+    if (!inserted) {
+        PickerLogSkip(@"no catalog emotes");
+        return NO;
+    }
+    if (!TPKChannelContextIsCurrent(current) || !TPKNativePickerEnabled()) {
+        PickerLogSkip(@"context changed");
+        return NO;
+    }
     InstallPickerComposerSizing();
     viewer[@"availableEmoteSets"] = sets;
     TPKManager *manager = TPKManager.sharedManager;

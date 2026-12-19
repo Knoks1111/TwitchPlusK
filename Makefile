@@ -43,16 +43,21 @@ TwitchPlusK_FILES = \
     Sources/Chat/Emote/RNLive/tpK-chat-emote-animation.m \
     Sources/Chat/FirstChatter/tpK-native-first-chatter.mm \
     Sources/Chat/Appearance/tpK-chat-event-appearance.m \
+    Sources/Chat/Appearance/tpK-7tv-cosmetics.m \
+    Sources/Chat/Appearance/tpK-7tv-paint-names.mm \
     Sources/Chat/DeletedMessages/tpK-native-deleted-messages.mm \
     Sources/Emote/tpK-emote-catalog.m \
     Sources/Emote/tpK-emote-image-transport.m \
+    Sources/Picker/tpK-emote-autocomplete.m \
     Sources/Picker/tpK-native-emote-picker.m \
     Sources/Picker/tpK-native-picker-sections.mm \
     Sources/Localization/tpK-localization-manager.m \
     Sources/System/tpK-system-home-features.m \
     Sources/System/tpK-system-chat-highlights.m \
     Sources/System/tpK-system-player-gestures.m \
+    Sources/System/tpK-system-default-quality.m \
     Sources/System/tpK-system-player-controls.m \
+    Sources/System/tpK-system-screen-layout.m \
     Sources/System/tpK-system-tab-and-launch.m \
     Sources/System/tpK-system-autoclaim.m \
     Sources/System/tpK-system-update-checker.m \
@@ -70,6 +75,7 @@ Sources/Chat/Emote/RNLive/tpK-chat-emote-size.mm_CFLAGS = -std=c++17 -I$(THEOS_P
 Sources/Chat/Emote/RNLive/tpK-chat-emotes.mm_CFLAGS = -std=c++17 -I$(THEOS_PROJECT_DIR)/Sources/Chat/JSI
 Sources/Chat/FirstChatter/tpK-native-first-chatter.mm_CFLAGS = -std=c++17 -I$(THEOS_PROJECT_DIR)/Sources/Chat/JSI
 Sources/Chat/DeletedMessages/tpK-native-deleted-messages.mm_CFLAGS = -std=c++17 -I$(THEOS_PROJECT_DIR)/Sources/Chat/JSI
+Sources/Chat/Appearance/tpK-7tv-paint-names.mm_CFLAGS = -std=c++17 -I$(THEOS_PROJECT_DIR)/Sources/Chat/JSI
 
 TwitchPlusK_CFLAGS := \
     -DTPK_BUILD_VERSION='"$(TWITCHPLUSK_VERSION)"' \
@@ -86,7 +92,7 @@ TwitchPlusK_LDFLAGS = \
     -Wl,-w
 
 # ── Frameworks Apple ──
-TwitchPlusK_FRAMEWORKS = UIKit Foundation QuartzCore ImageIO AVFoundation MediaPlayer
+TwitchPlusK_FRAMEWORKS = UIKit Foundation QuartzCore ImageIO AVFoundation MediaPlayer Network
 TwitchPlusK_LIBRARIES = c++
 
 include $(THEOS_MAKE_PATH)/library.mk

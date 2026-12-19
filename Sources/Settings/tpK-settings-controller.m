@@ -5,6 +5,7 @@
 #import "Adblock/Proxy/tpK-adblock-proxy-status.h"
 #import "Adblock/tpK-adblock-settings.h"
 #import "Adblock/Vaft/TASDiagnostics.h"
+#import "Chat/Appearance/tpK-7tv-cosmetics.h"
 #import "Chat/Appearance/tpK-chat-event-appearance.h"
 #import "Chat/tpK-chat-runtime.h"
 #import "Core/tpK-channel-resolver.h"
@@ -12,15 +13,18 @@
 #import "Emote/tpK-emote-catalog.h"
 #import "Emote/tpK-emote-image-transport.h"
 #import "Localization/tpK-localization-manager.h"
+#import "Picker/tpK-emote-autocomplete.h"
 #import "Picker/tpK-native-emote-picker.h"
 #import "Settings/tpK-chat-appearance-config.h"
 #import "Settings/tpK-hook-diagnostics.h"
 #import "Settings/tpK-logs-controller.h"
 #import "Settings/tpK-settings-transfer.h"
 #import "System/tpK-system-chat-highlights.h"
+#import "System/tpK-system-default-quality.h"
 #import "System/tpK-system-home-features.h"
 #import "System/tpK-system-player-controls.h"
 #import "System/tpK-system-player-gestures.h"
+#import "System/tpK-system-screen-layout.h"
 #import "System/tpK-system-tab-and-launch.h"
 #import "System/tpK-system-update-checker.h"
 #import "UI/tpK-oled-mode.h"
@@ -139,6 +143,7 @@ static TPKSettingsPage *TPKNewSettingsContent(void);
 static TPKSettingsPage *TPKNewSettingsAdblock(void);
 static TPKSettingsPage *TPKNewSettingsAdvanced(void);
 static UIViewController *TPKNewSettingsTabs(void);
+static TPKSettingsPage *TPKDefaultQualityPage(void);
 static UIViewController *TPKNewSettingsFavorites(void);
 static void TPKPickSettingsFile(TPKSettingsPage *page, NSArray<NSString *> *types, void (^consume)(TPKSettingsPage *, NSData *));
 static void TPKImportPCFavorites(TPKSettingsPage *page, NSData *data);
@@ -353,6 +358,55 @@ static UITableViewCell *TPKSettingStackCell(UIStackView *stack, TPKSettingsTheme
         [stack.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-y],
     ]];
     return cell;
+}
+
+static CGFloat TPKSettingRowTextHeight(NSString *text, UIFont *font, CGFloat width, BOOL *wrapped) {
+    if (!text.length) return 0;
+    NSDictionary *attributes = @{NSFontAttributeName: font};
+    CGFloat single = [text sizeWithAttributes:attributes].width;
+    CGRect rect = [text boundingRectWithSize:CGSizeMake(width, CGFLOAT_MAX)
+        options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading attributes:attributes context:nil];
+    if (wrapped) *wrapped = single > width + 1 || [text rangeOfString:@"\n"].location != NSNotFound;
+    return ceil(CGRectGetHeight(rect));
+}
+
+static CGFloat TPKSettingMeasuredRowHeight(TPKSettingRow *row, UITableView *tableView, TPKSettingsTheme *theme) {
+    if (row.height > 0) return row.height;
+    if (row.detailOnTrailingEdge) return UITableViewAutomaticDimension;
+    NSString *title = row.title ? row.title() : nil;
+    NSString *detail = row.detail ? row.detail() : nil;
+    if (!title.length && !detail.length) return UITableViewAutomaticDimension;
+    CGFloat tableWidth = CGRectGetWidth(tableView.bounds);
+    if (tableWidth <= 1) return UITableViewAutomaticDimension;
+    CGFloat leading = row.symbol.length ? 58 : 16;
+    BOOL hasControls = row.infoKey.length || row.info || row.customAccessory || row.kind == TPKSettingRowKindToggle;
+    CGFloat trailing = 16;
+    if (hasControls) {
+        NSInteger count = 0;
+        CGFloat width = 0;
+        if (row.infoKey.length || row.info) { count++; width += 34; }
+        if (row.customAccessory) { count++; width += 32; }
+        if (row.kind == TPKSettingRowKindToggle) { count++; width += theme.usesNativeCards ? 51 : 63; }
+        if (count > 1) width += theme.controlSpacing * (count - 1);
+        if (count) trailing += width + 8;
+    } else if (row.kind == TPKSettingRowKindLink || row.kind == TPKSettingRowKindAction || row.action || row.destination) {
+        trailing += 28;
+    }
+    CGFloat textWidth = MAX(80, tableWidth - 40 - leading - trailing);
+    UIFont *titleFont = [UIFont systemFontOfSize:17 weight:UIFontWeightRegular];
+    UIFont *detailFont = [UIFont systemFontOfSize:12];
+    BOOL wrapped = NO;
+    CGFloat content = 0;
+    if (title.length) content += TPKSettingRowTextHeight(title, titleFont, textWidth, &wrapped);
+    if (detail.length) {
+        BOOL detailWrapped = NO;
+        CGFloat detailHeight = TPKSettingRowTextHeight(detail, detailFont, textWidth, &detailWrapped);
+        if (title.length) content += 2;
+        content += detailHeight;
+        wrapped = wrapped || detailWrapped;
+    }
+    if (!wrapped) return UITableViewAutomaticDimension;
+    return MAX(44, ceil(content) + 30);
 }
 
 #pragma mark - Settings page and row rendering
@@ -597,7 +651,9 @@ static UITableViewCell *TPKSettingStackCell(UIStackView *stack, TPKSettingsTheme
     return footer ? footer() : nil;
 }
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)path {
-    return [self rowAtPath:path].height;
+    TPKSettingRow *row = [self rowAtPath:path];
+    if (row.height > 0) return row.height;
+    return TPKSettingMeasuredRowHeight(row, tableView, self.theme);
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
@@ -1349,9 +1405,10 @@ static TPKSettingsPage *TPKNewSettingsAppearance(void) {
         oled.afterWrite = ^(TPKSettingsPage *host, UITableViewCell *cell) {
             TPKSettingAlert(host, L(@"oled_restart_title"), L(@"oled_restart_message"));
         };
-        TPKSettingRow *tabs = [TPKSettingRow link:@"tabs" titleKey:@"section_tab_bar" symbol:@"rectangle.split.3x1.fill"
-            destination:^{ return TPKNewSettingsTabs(); }];
-        TPKSettingInfo(tabs, @"desc_tab_bar");
+        TPKSettingRow *fullWidth = [TPKSettingRow toggle:@"full-width-pages" titleKey:@"switch_full_width_pages" symbol:@"arrow.left.and.right"
+            read:^BOOL{ return TPKFullWidthPagesEnabled(); }
+            write:^(BOOL value) { TPKSetFullWidthPages(value); }];
+        TPKSettingInfo(fullWidth, @"desc_full_width_pages");
         TPKSettingRow *banners = [TPKSettingRow link:@"banners" titleKey:@"chat_highlights_title" symbol:@"text.bubble"
             destination:^{ return ChatBanners(); }];
         TPKSettingRow *resolution = TPKSettingChoice(@"setting_emote_resolution", @"photo.stack.fill",
@@ -1387,11 +1444,25 @@ static TPKSettingsPage *TPKNewSettingsAppearance(void) {
         TPKSettingRow *moveRecents = [TPKSettingRow toggle:@"move-native-recents" titleKey:@"native_picker_move_recents"
             symbol:@"clock" read:^BOOL{ return TPKEmoteProviderSettings.moveNativeRecents; }
             write:^(BOOL value) { [TPKEmoteProviderSettings setMoveNativeRecents:value]; }];
+        TPKSettingRow *autocomplete = TPKSettingChoice(@"setting_emote_autocomplete", @"magnifyingglass",
+            ^{ return LocalizedKeys(@[@"setting_emote_autocomplete_off", @"setting_emote_autocomplete_colon",
+                                      @"setting_emote_autocomplete_always"]); },
+            ^NSUInteger{ return (NSUInteger)TPKEmoteAutocompleteCurrentMode(); },
+            ^(NSUInteger index) { TPKEmoteAutocompleteSetMode((TPKEmoteAutocompleteMode)index); }, NO);
+        TPKSettingInfo(autocomplete, @"desc_emote_autocomplete");
+        TPKSettingRow *sevenTVBadges = [TPKSettingRow toggle:@"7tv-badges" titleKey:@"stv_badges_label" symbol:@"checkmark.seal.fill"
+            read:^BOOL{ return TPKSevenTVBadgesEnabled(); }
+            write:^(BOOL value) { TPKSevenTVBadgesSetEnabled(value); }];
+        TPKSettingRow *sevenTVPaints = TPKSettingChoice(@"stv_paint_style", @"paintbrush.fill",
+            ^{ return LocalizedKeys(@[@"stv_paint_style_full", @"stv_paint_style_noglow", @"stv_paint_style_off"]); },
+            ^NSUInteger{ return (NSUInteger)TPKSevenTVCosmeticsPaintStyle(); },
+            ^(NSUInteger index) { TPKSevenTVCosmeticsSetPaintStyle((TPKSevenTVPaintStyle)index); }, NO);
         return @[
-            [TPKSettingSection section:@"interface" headerKey:@"section_interface" rows:@[oled, tabs, banners]],
+            [TPKSettingSection section:@"interface" headerKey:@"section_interface" rows:@[oled, fullWidth, banners]],
             [TPKSettingSection section:@"emotes" headerKey:@"section_emotes" rows:@[
                 ConfigSwitch(@"nativeEmotesEnabled", @"native_chat_emotes_toggle", @"face.smiling"),
-                NumericRow(@"nativeEmoteHeight", @"native_emote_size"), resolution, mixed, moveRecents]],
+                NumericRow(@"nativeEmoteHeight", @"native_emote_size"), resolution, mixed, moveRecents, autocomplete,
+                sevenTVBadges, sevenTVPaints]],
             [TPKSettingSection section:@"deleted" headerKey:@"sizes_moderation_section_title" rows:@[
                 mode, style, NumericRow(@"deletedMessageTextOpacity", @"sizes_deleted_opacity_label")]],
             [TPKSettingSection section:@"events" headerKey:@"event_backgrounds_section" rows:EventRows()],
@@ -1441,6 +1512,53 @@ static UIView *FavoriteThumbnails(NSArray<NSString *> *keys) {
         if (url) TPKLoadEmotePreview(url, ^(UIImage *result) { weakImage.image = result; });
     }
     return preview;
+}
+
+static NSArray<NSNumber *> *DefaultQualityValues(BOOL cellular) {
+    NSArray<NSNumber *> *fixed = @[@(TPKDefaultQualityValueSource), @1080, @720, @480, @360, @160];
+    NSArray<NSNumber *> *general = cellular
+        ? @[@(TPKDefaultQualityValueTwitch), @(TPKDefaultQualityValueCellularTwitch)]
+        : @[@(TPKDefaultQualityValueTwitch)];
+    return [general arrayByAddingObjectsFromArray:fixed];
+}
+
+static NSArray<NSString *> *DefaultQualityLabels(BOOL cellular) {
+    NSMutableArray *labels = [NSMutableArray arrayWithObject:L(cellular ? @"quality_same_as_wifi" : @"quality_twitch_default")];
+    if (cellular) [labels addObject:L(@"quality_twitch_default")];
+    [labels addObjectsFromArray:LocalizedKeys(@[@"quality_source", @"quality_1080p", @"quality_720p",
+        @"quality_480p", @"quality_360p", @"quality_160p"])];
+    return labels;
+}
+
+static NSUInteger DefaultQualityIndex(NSInteger value, BOOL cellular) {
+    NSUInteger index = [DefaultQualityValues(cellular) indexOfObject:@(value)];
+    return index == NSNotFound ? 0 : index;
+}
+
+static NSString *DefaultQualityLabel(NSInteger value, BOOL cellular) {
+    NSArray<NSString *> *labels = DefaultQualityLabels(cellular);
+    NSUInteger index = DefaultQualityIndex(value, cellular);
+    return index < labels.count ? labels[index] : labels.firstObject;
+}
+
+static TPKSettingsPage *TPKDefaultQualityPage(void) {
+    return TPKNewPage(@"quality_page_title", ^{
+        TPKSettingRow *wifi = TPKSettingChoice(@"quality_wifi", @"wifi",
+            ^{ return DefaultQualityLabels(NO); },
+            ^{ return DefaultQualityIndex(TPKDefaultQuality(), NO); },
+            ^(NSUInteger index) {
+                TPKSetDefaultQuality(DefaultQualityValues(NO)[index].integerValue);
+            }, NO);
+        wifi.choiceMessageKey = @"quality_wifi_message";
+        TPKSettingRow *cellular = TPKSettingChoice(@"quality_cellular", @"antenna.radiowaves.left.and.right",
+            ^{ return DefaultQualityLabels(YES); },
+            ^{ return DefaultQualityIndex(TPKDefaultQualityCellular(), YES); },
+            ^(NSUInteger index) {
+                TPKSetDefaultQualityCellular(DefaultQualityValues(YES)[index].integerValue);
+            }, NO);
+        cellular.choiceMessageKey = @"quality_cellular_message";
+        return @[[TPKSettingSection section:@"quality" headerKey:@"quality_section_title" rows:@[wifi, cellular]]];
+    });
 }
 
 static TPKSettingsPage *TPKNewSettingsContent(void) {
@@ -1495,6 +1613,9 @@ static TPKSettingsPage *TPKNewSettingsContent(void) {
             write:^(BOOL value) { [NSUserDefaults.standardUserDefaults setBool:value forKey:pointsKey]; }];
         playback.symbol = @"play.circle.fill";
         points.symbol = @"giftcard.fill";
+        TPKSettingRow *quality = [TPKSettingRow link:@"default-quality" titleKey:@"quality_page_title" symbol:@"4k.tv"
+            destination:^{ return TPKDefaultQualityPage(); }];
+        quality.detail = ^{ return DefaultQualityLabel(TPKDefaultQuality(), NO); };
         TPKSettingRow *tools = [TPKSettingRow toggle:@"tools" titleKey:@"player_tools_enable" symbol:@"timer"
             read:^BOOL{ return tpk_playerToolsEnabled(); } write:^(BOOL value) { tpk_setPlayerToolsEnabled(value); }];
         tools.changesVisibility = YES;
@@ -1555,8 +1676,11 @@ static TPKSettingsPage *TPKNewSettingsContent(void) {
         };
         NSArray<TPKSettingRow *> *gestureRows = @[GestureSide(YES), GestureSide(NO), sensitivity, zone];
         for (TPKSettingRow *row in gestureRows) row.visible = ^BOOL{ return tpk_playerGesturesEnabled(); };
-        NSArray *player = [@[tools, stats, rotation, gestures] arrayByAddingObjectsFromArray:gestureRows];
-        TPKSettingSection *home = [TPKSettingSection section:@"home" headerKey:@"section_home_playback" rows:@[recaps, playback, points]];
+        NSArray *player = [@[quality, tools, stats, rotation, gestures] arrayByAddingObjectsFromArray:gestureRows];
+        TPKSettingRow *tabs = [TPKSettingRow link:@"tabs" titleKey:@"section_tab_bar" symbol:@"rectangle.split.3x1.fill"
+            destination:^{ return TPKNewSettingsTabs(); }];
+        TPKSettingInfo(tabs, @"desc_tab_bar");
+        TPKSettingSection *home = [TPKSettingSection section:@"home" headerKey:@"section_home_playback" rows:@[tabs, recaps, playback, points]];
         return @[
             [TPKSettingSection section:@"favorites" headerKey:@"section_favoris" rows:@[favorites]],
             home,

@@ -22,6 +22,8 @@ BOOL TPKNativePickerRequestMatches(NSURLRequest *request);
 BOOL TPKNativePickerOperationMatches(id operation);
 BOOL TPKNativePickerFill(NSMutableDictionary *result, id operation, TPKChannelContext *context);
 BOOL TPKNativePickerWaitsForCatalog(NSArray *operations, TPKChannelContext *context);
+BOOL TPKNativePickerDeferCatalogWait(NSArray *operations, TPKChannelContext *context,
+                                     NSOperationQueue *queue, dispatch_block_t finish);
 NSData *TPKNativePickerTransform(NSData *data, NSURLRequest *request, TPKChannelContext *context);
 FOUNDATION_EXPORT const char *TPKNativePickerSectionsScript(void);
 FOUNDATION_EXPORT NSArray<NSString *> *TPKNativePickerCatalogAction(NSArray<NSString *> *ids, NSString *action, NSString *value);

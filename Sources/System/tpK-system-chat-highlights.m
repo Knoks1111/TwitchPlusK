@@ -1,5 +1,6 @@
 #import "System/tpK-system-chat-highlights.h"
 #import "Chat/Emote/tpK-chat-emotes.h"
+#import "Chat/Appearance/tpK-7tv-cosmetics.h"
 #import "System/tpK-system-autoclaim.h"
 #import "Core/tpK-core-manager.h"
 #import "Core/tpK-channel-resolver.h"
@@ -235,6 +236,7 @@ static char kHighlightResponseKey;
 static char kPickerResponseKey;
 static char kPickerHandledKey;
 static char kHighlightGoalHiddenKey;
+static char kSevenTVGQLBufferKey;
 static const NSUInteger kHighlightResponseLimit = 2 * 1024 * 1024;
 
 BOOL TPKChatResponseReceive(NSURLSessionDataTask *task, NSData *data, BOOL pickerOnly, void (^flush)(NSData *)) {
@@ -289,16 +291,31 @@ BOOL TPKChatResponseComplete(NSURLSession *session, NSURLSessionTask *task, NSEr
         if (data.length) deliver(data);
         completion();
     };
-    if (valid && response.picker && TPKNativePickerWaitsForCatalog(response.operations, response.pickerContext)) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 550 * NSEC_PER_MSEC), dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
-            [session.delegateQueue addOperationWithBlock:finish];
-        });
-    } else finish();
+    if (valid && response.picker &&
+        TPKNativePickerDeferCatalogWait(response.operations, response.pickerContext,
+                                        session.delegateQueue ?: NSOperationQueue.mainQueue, finish)) return YES;
+    finish();
     return YES;
 }
 
 @implementation NSObject (TPKChatHighlightHooks)
 - (void)tpk_highlightSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
+    NSURLRequest *request = task.originalRequest ?: task.currentRequest;
+    if (TPKSevenTVCosmeticsWantsGQLRequest(request)) {
+        id state = objc_getAssociatedObject(task, &kSevenTVGQLBufferKey);
+        if (state != NSNull.null) {
+            NSMutableData *buffer = state;
+            if (!buffer) {
+                buffer = [NSMutableData data];
+                objc_setAssociatedObject(task, &kSevenTVGQLBufferKey, buffer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            if (data.length <= 4 * 1024 * 1024 - buffer.length) {
+                [buffer appendData:data];
+                return;
+            }
+            objc_setAssociatedObject(task, &kSevenTVGQLBufferKey, NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
     if (![self isKindOfClass:NSClassFromString(@"Apollo.URLSessionClient")]) TPKAutoClaimReceiveData(task, data);
     BOOL buffered = TPKChatResponseReceive(task, data, NO, ^(NSData *prefix) {
         [self tpk_highlightSession:session dataTask:task didReceiveData:prefix];
@@ -307,6 +324,20 @@ BOOL TPKChatResponseComplete(NSURLSession *session, NSURLSessionTask *task, NSEr
 }
 
 - (void)tpk_highlightSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    id state = objc_getAssociatedObject(task, &kSevenTVGQLBufferKey);
+    if (state) {
+        objc_setAssociatedObject(task, &kSevenTVGQLBufferKey, NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if ([state isKindOfClass:NSData.class] && !error) {
+            NSData *payload = TPKSevenTVCosmeticsTransformGQL(state, task.originalRequest ?: task.currentRequest);
+            if (payload.length) {
+                SEL receiveSelector = @selector(tpk_highlightSession:dataTask:didReceiveData:);
+                Method receive = class_getInstanceMethod(NSObject.class, receiveSelector);
+                if (receive)
+                    ((void (*)(id, SEL, NSURLSession *, NSURLSessionDataTask *, NSData *))method_getImplementation(receive))(
+                        self, receiveSelector, session, (NSURLSessionDataTask *)task, payload);
+            }
+        }
+    }
     if (![self isKindOfClass:NSClassFromString(@"Apollo.URLSessionClient")]) TPKAutoClaimCompleteTask(task, error);
     if (TPKChatResponseComplete(session, task, error, NO, ^(NSData *data) {
         [self tpk_highlightSession:session dataTask:(NSURLSessionDataTask *)task didReceiveData:data];

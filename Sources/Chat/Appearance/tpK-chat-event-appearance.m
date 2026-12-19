@@ -64,30 +64,6 @@ UIColor *TPKChatColorFromHexString(NSString *hex) {
                            blue:((value >> 8) & 255) / 255.0 alpha:(value & 255) / 255.0];
 }
 
-void TPKChatAttachColorControl(UITableViewCell *cell, UIColor *color, id target, SEL action) {
-    UISwitch *toggle = nil;
-    UILabel *label = nil;
-    for (UIView *view in cell.contentView.subviews) {
-        if ([view isKindOfClass:UISwitch.class]) toggle = (UISwitch *)view;
-        if ([view isKindOfClass:UILabel.class]) label = (UILabel *)view;
-    }
-    if (!toggle || !label) return;
-    UIColorWell *well = [[UIColorWell alloc] init];
-    well.supportsAlpha = NO;
-    well.selectedColor = color;
-    well.tag = toggle.tag;
-    well.accessibilityLabel = [NSString stringWithFormat:@"%@ — %@", label.text, L(@"appearance_color")];
-    well.translatesAutoresizingMaskIntoConstraints = NO;
-    [well addTarget:target action:action forControlEvents:UIControlEventValueChanged];
-    [cell.contentView addSubview:well];
-    [NSLayoutConstraint activateConstraints:@[
-        [well.widthAnchor constraintEqualToConstant:32], [well.heightAnchor constraintEqualToConstant:32],
-        [well.trailingAnchor constraintEqualToAnchor:toggle.leadingAnchor constant:-12],
-        [well.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
-        [label.trailingAnchor constraintLessThanOrEqualToAnchor:well.leadingAnchor constant:-12],
-    ]];
-}
-
 static NSArray<NSString *> *TPKGroupKeys(void) {
     return @[@"subscriptions", @"gifts", @"bits", @"points", @"raids", @"announcements", @"milestones", @"other", @"deleted"];
 }
@@ -146,19 +122,5 @@ static NSArray<NSDictionary *> *TPKGroupSettings;
 }
 + (NSString *)iconForGroup:(TPKChatEventGroup)group {
     return @[@"crown", @"gift", @"sparkles", @"star.circle", @"person.3", @"megaphone", @"flame", @"bell", @"trash"][group];
-}
-+ (UIColor *)tintForGroup:(TPKChatEventGroup)group {
-    return @[UIColor.systemPurpleColor, UIColor.systemPinkColor, UIColor.systemOrangeColor, UIColor.systemTealColor,
-        UIColor.systemGreenColor, UIColor.systemBlueColor, UIColor.systemYellowColor, UIColor.systemIndigoColor, UIColor.systemRedColor][group];
-}
-+ (void)configureCell:(UITableViewCell *)cell forGroup:(TPKChatEventGroup)group {
-    for (UIView *view in cell.contentView.subviews) if ([view isKindOfClass:UISwitch.class]) view.tag = group;
-    TPKChatAttachColorControl(cell, [self colorForGroup:group], self, @selector(colorChanged:));
-}
-+ (void)toggleGroup:(UISwitch *)toggle {
-    [self saveGroup:toggle.tag color:[self colorForGroup:toggle.tag] enabled:toggle.isOn];
-}
-+ (void)colorChanged:(UIColorWell *)well {
-    [self saveGroup:well.tag color:well.selectedColor enabled:[self enabledForGroup:well.tag]];
 }
 @end

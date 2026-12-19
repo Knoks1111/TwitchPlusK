@@ -20,17 +20,14 @@ typedef NS_ENUM(NSInteger, TPKChatEventGroup) {
 FOUNDATION_EXPORT TPKChatEventGroup TPKChatEventGroupForIdentifier(const char *identifier);
 FOUNDATION_EXPORT UIColor *TPKChatColorFromHexString(NSString *hex);
 FOUNDATION_EXPORT NSString *TPKChatColorToHexString(UIColor *color);
-FOUNDATION_EXPORT void TPKChatAttachColorControl(UITableViewCell *cell, UIColor *color, id target, SEL action);
 
 @interface TPKChatEventAppearance : NSObject
 + (void)reload;
 + (BOOL)hasCustomBackgrounds;
 + (BOOL)enabledForGroup:(TPKChatEventGroup)group;
 + (UIColor *)colorForGroup:(TPKChatEventGroup)group;
++ (void)saveGroup:(TPKChatEventGroup)group color:(UIColor *)color enabled:(BOOL)enabled;
 + (UIColor *)backgroundForGroup:(TPKChatEventGroup)group oled:(BOOL)oled;
 + (NSString *)titleForGroup:(TPKChatEventGroup)group;
 + (NSString *)iconForGroup:(TPKChatEventGroup)group;
-+ (UIColor *)tintForGroup:(TPKChatEventGroup)group;
-+ (void)configureCell:(UITableViewCell *)cell forGroup:(TPKChatEventGroup)group;
-+ (void)toggleGroup:(UISwitch *)toggle;
 @end

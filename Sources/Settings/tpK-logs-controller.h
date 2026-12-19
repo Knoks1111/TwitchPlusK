@@ -16,4 +16,5 @@
 #import <UIKit/UIKit.h>
 
 @interface TPKLogsController : UIViewController
+@property (nonatomic, strong, nullable) UIColor *actionTintColor;
 @end

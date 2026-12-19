@@ -4,11 +4,11 @@
 
 FOUNDATION_EXPORT UIColor *TPKAccent(void);
 
-@interface TPKGroupedSettingsController : UITableViewController
+@interface TPKSettingsPage : UITableViewController
 @end
 
 // Main settings page.
-@interface TPKSettingsController : TPKGroupedSettingsController
+@interface TPKSettingsController : TPKSettingsPage
 
 // YES when presented modally; controls the navigation-bar close button.
 @property (nonatomic, assign) BOOL openedAsModal;
@@ -17,11 +17,3 @@ FOUNDATION_EXPORT UIColor *TPKAccent(void);
 + (void)installTwitchSettingsIntegration;
 
 @end
-
-// Settings pages.
-@interface TPKAppearancePageController : TPKGroupedSettingsController @end  // Apparence
-@interface TPKContentPageController    : TPKGroupedSettingsController @end  // Contenu
-@interface TPKTabBarSettingsController : TPKGroupedSettingsController @end  // Onglets + écran de lancement
-@interface TPKAdblockPageController    : TPKGroupedSettingsController @end  // Adblock vidéo + proxy
-@interface TPKAdvancedPageController   : TPKGroupedSettingsController @end  // Avancé
-@interface TPKFavoritesListController  : TPKGroupedSettingsController @end

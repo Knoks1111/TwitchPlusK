@@ -13,7 +13,6 @@
 #import <objc/runtime.h>
 #import <math.h>
 #import <limits.h>
-#import <os/log.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -288,7 +287,6 @@ static void TPKTryInstallHomeFeatureHooks(void) {
 typedef void (^TPKFeedRNResolve)(id result);
 typedef void (^TPKFeedRNReject)(NSString *code, NSString *message, NSError *error);
 
-static NSUInteger TPKPreloadLimitsNulled;
 
 static id TPKNullLiveFeedWatchLimits(id obj, NSUInteger depth) {
   if (!obj || depth > 40) return obj;
@@ -297,9 +295,7 @@ static id TPKNullLiveFeedWatchLimits(id obj, NSUInteger depth) {
     for (id key in [d allKeys]) {
       if ([key isEqual:@"maxStreamWatchSeconds"] || [key isEqual:@"maxWatchSeconds"]) {
         if (d[key] != (id)kCFNull) {
-          os_log(OS_LOG_DEFAULT, "[TPK-Home] feed preload: %{public}@ %{public}@ -> null", key, d[key]);
           d[key] = (id)kCFNull;
-          TPKPreloadLimitsNulled++;
         }
       } else {
         d[key] = TPKNullLiveFeedWatchLimits(d[key], depth + 1);
@@ -323,8 +319,6 @@ static id TPKNullLiveFeedWatchLimits(id obj, NSUInteger depth) {
     NSString *s = obj;
     NSUInteger before = [re numberOfMatchesInString:s options:0 range:NSMakeRange(0, s.length)];
     if (!before) return obj;
-    os_log(OS_LOG_DEFAULT, "[TPK-Home] feed preload: nulled %lu watch limit(s) in JSON text", (unsigned long)before);
-    TPKPreloadLimitsNulled += before;
     return [re stringByReplacingMatchesInString:s options:0 range:NSMakeRange(0, s.length)
                                    withTemplate:@"$1null"];
   }
@@ -333,7 +327,6 @@ static id TPKNullLiveFeedWatchLimits(id obj, NSUInteger depth) {
 
 static void TPKInstallFeedPreloadHooks(void) {
   SEL sel = NSSelectorFromString(@"awaitFeedPreload:rejecter:");
-  BOOL found = NO;
   unsigned int count = 0;
   const char **names = objc_copyClassNamesForImage(NSBundle.mainBundle.executablePath.UTF8String, &count);
   for (unsigned int i = 0; i < count; i++) {
@@ -358,21 +351,14 @@ static void TPKInstallFeedPreloadHooks(void) {
             resolve(clean);
             return;
           }
-          NSUInteger before = TPKPreloadLimitsNulled;
           id out = TPKNullLiveFeedWatchLimits(clean, 0);
-          os_log(OS_LOG_DEFAULT, "[TPK-Home] feed preload resolved (%{public}@), limits nulled: %lu",
-                 NSStringFromClass([result class]), (unsigned long)(TPKPreloadLimitsNulled - before));
           resolve(out);
         };
       }
       ((void (*)(id, SEL, TPKFeedRNResolve, TPKFeedRNReject))orig)(self, sel, wrapped, reject);
     }));
-    os_log(OS_LOG_DEFAULT, "[TPK-Home] hooked feed preload bridge on %{public}s", names[i]);
-    found = YES;
   }
   free(names);
-  if (!found)
-    os_log(OS_LOG_DEFAULT, "[TPK-Home] no class implements awaitFeedPreload:rejecter: (pre-31 Twitch?)");
 }
 
 void tpk_installHomeFeatureRuntimeHooks(void) {

@@ -6,11 +6,16 @@ static NSString *const TPKSettingsTransferMarkerKey = @"twitchplusk_settings";
 static NSString *const TPKSettingsTransferValuesKey = @"values";
 static NSString *const TPKLegacyChannelPointsKey = @"TCDBGLiveAutoCollectChannelPoints";
 
-static BOOL TPKSettingsTransferIsRemovedLogKey(NSString *key) {
+static BOOL TPKSettingsTransferIsRetiredKey(NSString *key) {
     static NSSet<NSString *> *keys;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         keys = [NSSet setWithArray:@[
+            @"tpk_native_emote_picker_enabled", @"tpk_picker_button_enabled",
+            @"tpk_picker_anim", @"tpk_picker_anim_favs",
+            @"tpk_cfg_picker_height_portrait", @"tpk_cfg_picker_height_landscape",
+            @"tpk_cfg_picker_emote_scale_portrait", @"tpk_cfg_picker_emote_scale_landscape",
+            @"tpk_emote_picker_opening_mode", @"tpk_emote_picker_last_location",
             @"tpk_log_swizzle", @"tpk_log_cache", @"tpk_log_prefetch",
             @"tpk_log_api", @"tpk_log_irc_channel", @"tpk_log_ui_picker",
             @"tpk_log_favorites", @"tpk_log_orientation",
@@ -48,7 +53,7 @@ static BOOL TPKSettingsTransferIsInternalKey(NSString *key) {
 static BOOL TPKSettingsTransferOwnsKey(NSString *key) {
     if (![key isKindOfClass:NSString.class]) return NO;
     // Accepter les anciennes clés uniquement pour les imports historiques.
-    if (TPKSettingsTransferIsRemovedLogKey(key)) return YES;
+    if (TPKSettingsTransferIsRetiredKey(key)) return YES;
     if ([key isEqualToString:TPKLegacyChannelPointsKey]) return YES;
     // Clé originale du moteur TASDiagnostics (VAFT) : conservée telle quelle
     // pour la provenance upstream, incluse dans l'export/import.
@@ -72,7 +77,7 @@ static NSDictionary<NSString *, id> *TPKSettingsTransferValues(void) {
     NSDictionary<NSString *, id> *defaults = [userDefaults dictionaryRepresentation];
     NSMutableDictionary<NSString *, id> *values = [NSMutableDictionary dictionary];
     [defaults enumerateKeysAndObjectsUsingBlock:^(NSString *key, id value, BOOL *stop) {
-        if (!TPKSettingsTransferIsRemovedLogKey(key) &&
+        if (!TPKSettingsTransferIsRetiredKey(key) &&
             TPKSettingsTransferOwnsKey(key) &&
             [NSPropertyListSerialization propertyList:value isValidForFormat:NSPropertyListXMLFormat_v1_0]) {
             values[key] = value;
@@ -177,10 +182,9 @@ NSUInteger TPKSettingsImportData(NSData *data, NSError **error) {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     NSUInteger importedCount = 0;
     for (NSString *key in valuesToImport) {
-        if (TPKSettingsTransferIsRemovedLogKey(key)) continue;
+        if (TPKSettingsTransferIsRetiredKey(key)) continue;
         [defaults setObject:valuesToImport[key] forKey:key];
         importedCount++;
     }
-    [defaults synchronize];
     return importedCount;
 }

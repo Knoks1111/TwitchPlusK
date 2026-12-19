@@ -2,6 +2,72 @@
 
 This file keeps the cumulative release history of TwitchPlusK, with the newest release listed first.
 
+## [2.0.7] (Twitch 32.5) - 2026-12-19
+
+### Added
+
+- Added support for Twitch 32.5.
+
+- Added 7TV, BTTV, and FFZ emotes directly to Twitch’s native picker.
+
+- Added inline previews for third-party emotes in the message composer, with their original proportions.
+
+- Added separate channel and global categories for each provider, with an option to combine them into one Third-party Emotes section.
+
+- Added two-cell tiles for wide emotes across all picker sections, including favorites, recents, and search results.
+
+- Added alphabetic sorting within three width groups in third-party categories.
+
+- Added a search button that finds emotes by name or alias, with an option to clear the search.
+
+- Added a Favorites section and controls to add or remove emotes directly from the native picker.
+
+- Added an option to place recently used emotes above or below third-party categories.
+
+- Added an option to choose the default stream quality on Wi-Fi and cellular, in Settings → Content → Home & Playback.
+
+- Added 7TV name paints and badges in chat, each with its own setting, off by default, at the bottom of Settings → Appearance → Emotes. [@Eiteatea9](https://github.com/Eiteatea9).
+
+- Added an option for a full-width stream on iPhone and iPad, showing it larger in uncropped 16:9 in landscape; enabled by default in Settings → Appearance → Interface. [@Eiteatea9](https://github.com/Eiteatea9).
+
+- The stream is no longer covered by the keyboard when the chat is open in landscape on iPhone and iPad. [@Eiteatea9](https://github.com/Eiteatea9).
+
+- Added a blocker that hides Twitch's update prompt. [@Eiteatea9](https://github.com/Eiteatea9).
+
+- Added emote suggestions while typing in chat, with Off, `:` and always modes in Settings → Appearance → Emotes, off by default. Suggestions stay open after inserting an emote for quick consecutive inserts and adapt to OLED Mode. [@Eiteatea9](https://github.com/Eiteatea9).
+
+### Changed
+
+- Rebuilt the settings to make them easier to maintain in the future, and changed the design.
+
+- Moved the Tabs and Launch setting from Appearance to Content, at the top of the Home & Playback section.
+
+- Combined the Local VAFT diagnostic toggle and log shortcut in one row. The log stays accessible when recording is off, with copy and clear actions inside the viewer.
+
+- Reduced background work when in-app logs are disabled, including emote image metrics and Channel Points Auto Claim logging.
+
+- Changed how the emote card opens when you tap an emote in chat. It uses Twitch’s native card flow instead of the Hermes patch. This change is not visible on screen, but it makes the card more stable across Twitch updates.
+
+- Simplified the emote cache, catalog, and transport to make them lighter and simpler, leaving more of the work to Twitch and iOS instead of managing everything ourselves.
+
+### Fixes
+
+- Fixed the favorite star on third-party emote cards so it appears on repeated openings and displays without clipping.
+
+- Fixed the cache size displayed in Advanced settings and let the Local VAFT help text wrap across lines.
+
+- Reworked the emote menu on long press in the native picker: the emote name no longer shows a leading colon, and one Add or Remove favorite line sits below it.
+
+- Fixed third-party emotes not appearing in the native emote picker when 7TV badges were enabled.
+
+### Deleted
+
+- Removed the custom emote picker, its chat button, and its layout and animation settings. Existing favorites carry over to the native picker.
+
+- Removed emote compositions from the retired picker.
+
+- Removed the workaround for the black gap behind the Liquid Glass tab bar, because Twitch now fixes it.
+
 ## [2.0.6] (Twitch 32.3) - 2026-12-02
 
 ### Added

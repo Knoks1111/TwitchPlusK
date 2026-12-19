@@ -161,10 +161,10 @@ static BOOL ProviderURL(NSURL *url) {
 static TPKChatIRC::Resolve TPKChatEmoteResolver(void) {
     TPKManager *manager = TPKManager.sharedManager;
     NSString *login = manager.currentChannelName.lowercaseString, *channelID = manager.currentChannelTwitchID;
-    TPKEmoteCatalog *catalog = TPKEmoteCatalog.sharedCatalog;
+    TPKEmoteCatalogView *view = TPKEmoteCatalog.sharedCatalog.view;
+    BOOL channelMatches = channelID.length && [view.activeChannelID isEqualToString:channelID];
     NSInteger resolution = TPKChatAppearanceConfig.sharedConfig.emoteImageResolution;
     NSMutableDictionary<NSString *, NSString *> *resolved = [NSMutableDictionary dictionary];
-    NSMutableDictionary<NSNumber *, NSString *> *providerChannels = [NSMutableDictionary dictionary];
     return [=](const std::string &channel, const std::string &room, const std::string &word) {
         NSString *target = [NSString stringWithUTF8String:channel.c_str()];
         NSString *roomID = [NSString stringWithUTF8String:room.c_str()];
@@ -172,13 +172,8 @@ static TPKChatIRC::Resolve TPKChatEmoteResolver(void) {
             (roomID.length && ![channelID isEqualToString:roomID])) return std::string();
         NSString *name = [[NSString alloc] initWithBytes:word.data() length:word.size() encoding:NSUTF8StringEncoding];
         if (resolved[name]) return std::string(resolved[name].UTF8String);
-        TPKEmoteDescriptor *emote = [catalog resolveEmoteNamed:name];
-        if (!emote) return std::string();
-        if (emote.sectionKind != TPKEmoteSectionKindGlobal) {
-            NSNumber *provider = @(emote.provider);
-            if (!providerChannels[provider]) providerChannels[provider] = [catalog snapshotForProvider:emote.provider].channelID ?: @"";
-            if (![providerChannels[provider] isEqualToString:channelID]) return std::string();
-        }
+        TPKEmoteDescriptor *emote = [view resolveEmoteNamed:name];
+        if (!emote || (emote.scope != TPKEmoteScopeGlobal && !channelMatches)) return std::string();
         NSURL *image = [emote imageURLForResolution:resolution];
         if (!ProviderURL(image) || image.absoluteString.length > 1024) return std::string();
         NSString *identifier = TPKChatEmoteIdentifier(image, emote.nativeSize);
@@ -210,7 +205,7 @@ id TPKChatEmotesReceive(id socket, id message) {
 
 static const char *localEmotesAdapter = R"TPKOWN(
 (function (enrich) {
-  const prototype = __r(3682).TMICommands?.prototype;
+  const prototype = __r(3866).TMICommands?.prototype;
   const original = prototype?.raiseChatOrAction;
   if (typeof original !== 'function') return false;
   if (original.tpkLocalEmotes) return true;

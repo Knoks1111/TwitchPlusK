@@ -46,7 +46,7 @@ Full CHANGELOG : [CHANGELOG.md](https://github.com/Knoks1111/TwitchPlusK/blob/ma
 - Customize emote sizes and highlight first-time chatters.
 - Customize background colors for chat events.
 - Reveal deleted messages and view timeout durations or permanent ban labels.
-- Access **7TV, BTTV, and FFZ emotes** through a dedicated emote picker.
+- Access **7TV, BTTV, and FFZ emotes** directly in Twitch’s emote picker.
 - Search emotes, manage favorites, and import favorites from PC.
 
 ### Ad blocking
@@ -72,7 +72,7 @@ Full CHANGELOG : [CHANGELOG.md](https://github.com/Knoks1111/TwitchPlusK/blob/ma
 
 | Twitch | iOS | Device | Installation |
 | --- | --- | --- | --- |
-| 32.3 | 27.2 | iPhone 12 | Sideloaded |
+| 32.5 | 27.2 | iPhone 12 | Sideloaded |
 
 ## Install
 

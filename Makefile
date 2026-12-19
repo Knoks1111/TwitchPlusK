@@ -3,7 +3,7 @@
 # ============================================================
 
 ARCHS = arm64
-TWITCHPLUSK_VERSION = 2.0.6
+TWITCHPLUSK_VERSION = 2.0.7
 TARGET = iphone:clang:16.5:14.0
 
 include $(THEOS)/makefiles/common.mk
@@ -35,30 +35,29 @@ TwitchPlusK_FILES = \
     Sources/Settings/tpK-chat-appearance-config.m \
     Sources/Chat/tpK-chat-runtime.mm \
     Sources/Chat/Emote/RNLive/tpK-chat-emotes.mm \
-    Sources/Chat/Emote/tpK-chat-emote-images.m \
     Sources/Chat/Emote/UIKit/VOD/tpK-chat-vod-emotes.m \
     Sources/Chat/Emote/UIKit/LegacyLive/tpK-chat-legacy-emotes.m \
     Sources/Chat/Emote/UIKit/tpK-chat-uikit-emote-size.m \
     Sources/Chat/Emote/RNLive/tpK-chat-emote-size.mm \
-    Sources/Chat/Emote/RNLive/tpK-chat-emote-card.mm \
+    Sources/Chat/Emote/RNLive/tpK-chat-emote-card.m \
     Sources/Chat/Emote/RNLive/tpK-chat-emote-animation.m \
     Sources/Chat/FirstChatter/tpK-native-first-chatter.mm \
     Sources/Chat/Appearance/tpK-chat-event-appearance.m \
+    Sources/Chat/Appearance/tpK-7tv-cosmetics.m \
+    Sources/Chat/Appearance/tpK-7tv-paint-names.mm \
     Sources/Chat/DeletedMessages/tpK-native-deleted-messages.mm \
-    Sources/Emote/tpK-emote-animation-engine.m \
     Sources/Emote/tpK-emote-catalog.m \
-    Sources/Emote/tpK-emote-image-cache.m \
     Sources/Emote/tpK-emote-image-transport.m \
-    Sources/Picker/tpK-picker-settings.m \
-    Sources/Picker/tpK-picker-channel-avatar.m \
-    Sources/Picker/tpK-picker-cell.m \
-    Sources/Picker/tpK-picker-controller.m \
-    Sources/Picker/tpK-picker-resolved-emote.m \
+    Sources/Picker/tpK-emote-autocomplete.m \
+    Sources/Picker/tpK-native-emote-picker.m \
+    Sources/Picker/tpK-native-picker-sections.mm \
     Sources/Localization/tpK-localization-manager.m \
     Sources/System/tpK-system-home-features.m \
     Sources/System/tpK-system-chat-highlights.m \
     Sources/System/tpK-system-player-gestures.m \
+    Sources/System/tpK-system-default-quality.m \
     Sources/System/tpK-system-player-controls.m \
+    Sources/System/tpK-system-screen-layout.m \
     Sources/System/tpK-system-tab-and-launch.m \
     Sources/System/tpK-system-autoclaim.m \
     Sources/System/tpK-system-update-checker.m \
@@ -73,10 +72,10 @@ Sources/Adblock/Vaft/TwitchAdBlock.c_CFLAGS = -fblocks
 Sources/Adblock/Vaft/TASDiagnostics.c_CFLAGS = -x objective-c -fno-objc-arc -fblocks
 Sources/Chat/tpK-chat-runtime.mm_CFLAGS = -std=c++17 -I$(THEOS_PROJECT_DIR)/Sources/Chat/JSI
 Sources/Chat/Emote/RNLive/tpK-chat-emote-size.mm_CFLAGS = -std=c++17 -I$(THEOS_PROJECT_DIR)/Sources/Chat/JSI
-Sources/Chat/Emote/RNLive/tpK-chat-emote-card.mm_CFLAGS = -std=c++17 -I$(THEOS_PROJECT_DIR)/Sources/Chat/JSI
 Sources/Chat/Emote/RNLive/tpK-chat-emotes.mm_CFLAGS = -std=c++17 -I$(THEOS_PROJECT_DIR)/Sources/Chat/JSI
 Sources/Chat/FirstChatter/tpK-native-first-chatter.mm_CFLAGS = -std=c++17 -I$(THEOS_PROJECT_DIR)/Sources/Chat/JSI
 Sources/Chat/DeletedMessages/tpK-native-deleted-messages.mm_CFLAGS = -std=c++17 -I$(THEOS_PROJECT_DIR)/Sources/Chat/JSI
+Sources/Chat/Appearance/tpK-7tv-paint-names.mm_CFLAGS = -std=c++17 -I$(THEOS_PROJECT_DIR)/Sources/Chat/JSI
 
 TwitchPlusK_CFLAGS := \
     -DTPK_BUILD_VERSION='"$(TWITCHPLUSK_VERSION)"' \
@@ -93,7 +92,7 @@ TwitchPlusK_LDFLAGS = \
     -Wl,-w
 
 # ── Frameworks Apple ──
-TwitchPlusK_FRAMEWORKS = UIKit Foundation QuartzCore ImageIO AVFoundation MediaPlayer
+TwitchPlusK_FRAMEWORKS = UIKit Foundation QuartzCore ImageIO AVFoundation MediaPlayer Network
 TwitchPlusK_LIBRARIES = c++
 
 include $(THEOS_MAKE_PATH)/library.mk

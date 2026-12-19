@@ -20,7 +20,7 @@ public:
 static const char *firstChatterAdapter = R"TPKFIRST(
 (function () {
   if (globalThis.__TPKNativeFirstChatter) return true;
-  const module = __r(4827), reactModule = __r(74), React = reactModule.default || reactModule, RN = __r(5);
+  const module = __r(4997), reactModule = __r(74), React = reactModule.default || reactModule, RN = __r(5);
   const original = module.ChatLine;
   if (!original || typeof React.createElement !== 'function') return false;
   const listeners = new Set();

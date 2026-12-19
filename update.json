@@ -1,5 +1,5 @@
 {
-  "version": "2.0.6",
+  "version": "2.0.7",
   "name": "TwitchPlusK",
   "identifier": "com.knoks1111.twitchplusk.source",
   "sourceURL": "https://raw.githubusercontent.com/Knoks1111/TwitchPlusK/main/update.json",
@@ -14,6 +14,16 @@
       "localizedDescription": "Twitch for iOS with customizable chat, extra emotes, ad blocking and more. Full changelog: https://github.com/Knoks1111/TwitchPlusK/blob/main/CHANGELOG.md",
       "iconURL": "https://raw.githubusercontent.com/Knoks1111/TwitchPlusK/main/Assets/twitchplusk-icon.webp",
       "versions": [
+        {
+          "version": "32.5.20007",
+          "buildVersion": "263450423512974083",
+          "marketingVersion": "2.0.7 (Twitch 32.5)",
+          "localizedDescription": "TwitchPlusK 2.0.7 for Twitch 32.5.",
+          "date": "2026-12-19T19:44:09Z",
+          "downloadURL": "https://github.com/Knoks1111/TwitchPlusK/releases/download/twitchplusk-v2.0.7-twitch-32.5/tpK-2.0.7-Twitch-32.5.ipa",
+          "size": 199520750,
+          "minOSVersion": "16.4"
+        },
         {
           "version": "32.3.20006",
           "buildVersion": "263300305312535375",
@@ -64,11 +74,11 @@
           "minOSVersion": "16.4"
         }
       ],
-      "version": "32.3.20006",
-      "versionDate": "2026-12-02T03:47:49Z",
-      "versionDescription": "TwitchPlusK 2.0.6 for Twitch 32.3.",
-      "downloadURL": "https://github.com/Knoks1111/TwitchPlusK/releases/download/twitchplusk-v2.0.6-twitch-32.3/tpK-2.0.6-Twitch-32.3.ipa",
-      "size": 197509627,
+      "version": "32.5.20007",
+      "versionDate": "2026-12-19T19:44:09Z",
+      "versionDescription": "TwitchPlusK 2.0.7 for Twitch 32.5.",
+      "downloadURL": "https://github.com/Knoks1111/TwitchPlusK/releases/download/twitchplusk-v2.0.7-twitch-32.5/tpK-2.0.7-Twitch-32.5.ipa",
+      "size": 199520750,
       "appPermissions": {
         "entitlements": [
           "com.apple.security.application-groups",

@@ -2,7 +2,7 @@
 
 This file keeps the cumulative release history of TwitchPlusK, with the newest release listed first.
 
-## [2.0.7] (Twitch 32.3) - 2026-12-16
+## [2.0.7] (Twitch 32.5) - 2026-12-19
 
 ### Added
 

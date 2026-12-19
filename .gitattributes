@@ -1,7 +1,8 @@
 # Fins de ligne : tout le repo est normalisé en LF.
-# Les fichiers source (.m/.h/.c) sont stockés ET extraits en LF — fin des
+# Les fichiers source (.m/.mm/.h/.c) sont stockés ET extraits en LF — fin des
 # diffs bruités causés par des fins de ligne mixtes CRLF/LF.
 * text=auto
 *.m text eol=lf
+*.mm text eol=lf
 *.h text eol=lf
 *.c text eol=lf
